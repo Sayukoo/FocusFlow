@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolvePlaylistTracks } from "../../lib/audio";
 import { getTrackCategory, type TrackCategory } from "../../lib/gemini";
 import type { PlaybackQueue, Track } from "../../types";
+import { cssUrl } from "../../lib/format";
 import { Icon } from "../ui/Icon";
 import { KaTeXTooltip } from "../ui/KaTeXTooltip";
 import { LibraryDropzone } from "./LibraryDropzone";
@@ -14,6 +15,7 @@ export interface PlaylistGroup {
   author?: string;
   thumbnail?: string;
   tracks: Track[];
+  spotifyCollection?: Track;
 }
 
 /**
@@ -51,6 +53,17 @@ type LibraryTab =
   | "about";
 type GenreFilter = TrackCategory | "all" | "uncategorized";
 
+/** Single source of truth for the view order — the buttons and the arrow-key
+ *  navigation must not be able to drift apart. */
+const LIBRARY_TABS: ReadonlyArray<readonly [LibraryTab, string]> = [
+  ["featured", "Wyróżniony"],
+  ["playlists", "Playlisty"],
+  ["genres", "Gatunki"],
+  ["favorites", "Ulubione"],
+  ["recent", "Ostatni"],
+  ["about", "Informacja o mnie"],
+];
+
 export const MusicLibrary = memo(function MusicLibrary({
   tracks,
   activeProfileName,
@@ -82,6 +95,7 @@ export const MusicLibrary = memo(function MusicLibrary({
   );
   const [genreFilter, setGenreFilter] = useState<GenreFilter>("all");
   const [draftAboutMe, setDraftAboutMe] = useState(userAboutMe ?? "");
+  const aboutMeFieldRef = useRef<HTMLTextAreaElement | null>(null);
   const [justSaved, setJustSaved] = useState(false);
   const savedTimer = useRef<number | null>(null);
   useEffect(() => {
@@ -94,6 +108,30 @@ export const MusicLibrary = memo(function MusicLibrary({
   const [draggedTrackIndex, setDraggedTrackIndex] = useState<number | null>(null);
   const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
   const [dropPlacement, setDropPlacement] = useState<"before" | "after" | null>(null);
+  // Kept in a ref so handleDrop stays referentially stable: reading the list
+  // length from state would give it a new identity on every change, and these
+  // handlers are passed to every memoized TrackCard.
+  const tracksRefLengthRef = useRef(0);
+  /**
+   * Live drag state for `handleDragOver`.
+   *
+   * It previously listed `draggedTrackIndex` / `dropTargetIndex` /
+   * `dropPlacement` as dependencies, so its identity changed every time the
+   * drop indicator moved half a row — and it is handed to every memoized
+   * TrackCard, so crossing each row re-rendered the whole visible list (each
+   * card wrapping four buttons in `KaTeXTooltip`). `handleDrop` already solved
+   * this with `tracksRefLengthRef`; this is the same treatment.
+   */
+  const dragStateRef = useRef({
+    draggedTrackIndex,
+    dropTargetIndex,
+    dropPlacement,
+  });
+  dragStateRef.current = {
+    draggedTrackIndex,
+    dropTargetIndex,
+    dropPlacement,
+  };
 
   const handleDragStart = useCallback(
     (_event: React.DragEvent<HTMLElement>, _trackId: string, index: number) => {
@@ -110,34 +148,40 @@ export const MusicLibrary = memo(function MusicLibrary({
 
   const handleDragOver = useCallback(
     (event: React.DragEvent<HTMLElement>, index: number) => {
-      if (draggedTrackIndex === null || activeTab !== "featured") return;
+      const {
+        draggedTrackIndex: dragged,
+        dropTargetIndex: target,
+        dropPlacement: placement,
+      } = dragStateRef.current;
+
+      if (dragged === null || activeTab !== "featured") return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
 
-      if (draggedTrackIndex === index) {
-        if (dropTargetIndex !== null) setDropTargetIndex(null);
-        if (dropPlacement !== null) setDropPlacement(null);
+      if (dragged === index) {
+        if (target !== null) setDropTargetIndex(null);
+        if (placement !== null) setDropPlacement(null);
         return;
       }
 
       const rect = event.currentTarget.getBoundingClientRect();
       const relY = event.clientY - rect.top;
-      const placement = relY < rect.height / 2 ? "before" : "after";
+      const next = relY < rect.height / 2 ? "before" : "after";
 
-      if (dropTargetIndex !== index || dropPlacement !== placement) {
+      if (target !== index || placement !== next) {
         setDropTargetIndex(index);
-        setDropPlacement(placement);
+        setDropPlacement(next);
       }
     },
-    [activeTab, draggedTrackIndex, dropPlacement, dropTargetIndex],
+    [activeTab],
   );
 
-  const handleDragLeave = useCallback((event: React.DragEvent<HTMLElement>) => {
-    const related = event.relatedTarget as Node | null;
-    if (related && event.currentTarget.contains(related)) return;
-    setDropTargetIndex(null);
-    setDropPlacement(null);
-  }, []);
+  // Note: highlight state is NOT cleared on dragleave. The KaTeX tooltip bubble
+  // is rendered through a portal on document.body, so it is not a DOM
+  // descendant of the card; crossing it made `contains(related)` false and the
+  // drop indicator flickered off/on during a single drag. It is cleared on
+  // drop (handleDrop) and drag end (handleDragEnd) instead.
+  const handleDragLeave = useCallback(() => {}, []);
 
   const handleDrop = useCallback(
     (event: React.DragEvent<HTMLElement>, index: number) => {
@@ -154,6 +198,13 @@ export const MusicLibrary = memo(function MusicLibrary({
         if (draggedTrackIndex < targetIndex) {
           targetIndex -= 1;
         }
+        // `targetIndex` can legitimately equal the list length when dropping
+        // below the last row; the old `>=` guard made that a silent no-op, so
+        // a track could never be moved to the end of the list.
+        targetIndex = Math.max(
+          0,
+          Math.min(targetIndex, tracksRefLengthRef.current - 1),
+        );
         if (draggedTrackIndex !== targetIndex) {
           onReorderTracks(draggedTrackIndex, targetIndex);
         }
@@ -172,7 +223,20 @@ export const MusicLibrary = memo(function MusicLibrary({
   }, [activeTab, activeProfileName]);
 
   useEffect(() => {
-    setDraftAboutMe(userAboutMe ?? "");
+    const next = userAboutMe ?? "";
+    // Never destroy text the user is in the middle of writing.
+    //
+    // This field and the Timer Settings dialog edit the SAME
+    // `timerSettings.userAboutMe`, and both overlays can be open at once.
+    // So: type a long draft here, press T to open Timer Settings over the hub,
+    // change something, hit Apply — and `userAboutMe` changes, this effect
+    // re-seeds, and the draft is gone with no warning.
+    //
+    // While the textarea has focus the draft belongs to the user; the incoming
+    // value is left to be picked up on the next open/blur. `isAboutMeChanged`
+    // then correctly shows unsaved edits so they can save or discard them.
+    if (document.activeElement === aboutMeFieldRef.current) return;
+    setDraftAboutMe(next);
   }, [userAboutMe]);
 
   const handleSaveAboutMe = () => {
@@ -184,22 +248,28 @@ export const MusicLibrary = memo(function MusicLibrary({
 
   const isAboutMeChanged = draftAboutMe !== (userAboutMe ?? "");
 
+  // The favourites filter wins over the profile switch. These used to be two
+  // effects: the profile effect ran second (declaration order) and
+  // unconditionally reset the tab to "featured", so switching profiles while
+  // "Favs only" was on silently dropped the filter.
   useEffect(() => {
-    if (favoritesOnly) {
-      setActiveTab("favorites");
-    } else {
-      setActiveTab((prev) => (prev === "favorites" ? "featured" : prev));
-    }
+    setActiveTab((prev) => {
+      if (favoritesOnly) return "favorites";
+      return prev === "favorites" ? "featured" : prev;
+    });
   }, [favoritesOnly]);
 
   useEffect(() => {
-    setActiveTab("featured");
+    if (!favoritesOnly) {
+      setActiveTab((prev) => (prev === "favorites" ? "featured" : prev));
+    }
     setGenreFilter("all");
     setExpandedPlaylistId(null);
-  }, [activeProfileName]);
+  }, [activeProfileName, favoritesOnly]);
 
   const playlistGroups = useMemo((): PlaylistGroup[] => {
     const groupsMap = new Map<string, PlaylistGroup>();
+    const groupTrackIdCache = new Map<string, Set<string>>();
 
     for (const track of tracks) {
       const playlistId =
@@ -226,14 +296,27 @@ export const MusicLibrary = memo(function MusicLibrary({
           groupsMap.set(playlistId, group);
         }
 
+        // Set-based dedupe: `group.tracks.some(...)` was O(n) per track, so
+        // building one playlist group was quadratic in its size.
+        const seenIds = groupTrackIdCache.get(group.id) ?? new Set<string>();
+        groupTrackIdCache.set(group.id, seenIds);
+
         if (track.providerKind === "playlist" || track.providerKind === "album") {
+          if (track.source === "spotify") {
+            group.spotifyCollection = track;
+            group.title = track.title;
+            group.author = track.author;
+            group.thumbnail = track.thumbnailDataUrl ?? track.thumbnail;
+          }
           const resolved = resolvePlaylistTracks(track, tracks);
           for (const sub of resolved) {
-            if (!group.tracks.some((t) => t.id === sub.id)) {
-              group.tracks.push(sub);
-            }
+            if (track.source === "spotify" && sub.id === track.id) continue;
+            if (seenIds.has(sub.id)) continue;
+            seenIds.add(sub.id);
+            group.tracks.push(sub);
           }
-        } else if (!group.tracks.some((t) => t.id === track.id)) {
+        } else if (!seenIds.has(track.id)) {
+          seenIds.add(track.id);
           group.tracks.push(track);
         }
       }
@@ -310,6 +393,15 @@ export const MusicLibrary = memo(function MusicLibrary({
     return activeTab === "recent" ? [...baseTracks].reverse() : baseTracks;
   }, [activeTab, categoryByTrack, favoriteSet, genreFilter, tracks]);
 
+  // Mirror the rendered length for the (stable) drop handler. Written from an
+  // effect, not during render: a render React may discard (StrictMode double
+  // invoke, an interrupted transition, Suspense) would otherwise leave the ref
+  // holding a length from an abandoned render, and `handleDrop`'s clamp would
+  // then silently no-op the reorder.
+  useEffect(() => {
+    tracksRefLengthRef.current = visibleTracks.length;
+  }, [visibleTracks.length]);
+
   const selectedQueue: PlaybackQueue =
     activeTab === "favorites"
       ? { kind: "favorites" }
@@ -350,8 +442,13 @@ export const MusicLibrary = memo(function MusicLibrary({
   }, []);
 
   const toggleExpanded = useCallback((id: string) => {
-    setExpandedTrackId(id);
+    // Was a plain assignment, so re-clicking an expanded card could never
+    // collapse it — the details panel was stuck open.
+    setExpandedTrackId((prev) => (prev === id ? null : id));
   }, []);
+
+  /** Only the "featured" tab maps 1:1 onto the profile's track order. */
+  const canReorder = activeTab === "featured" && !favoritesOnly;
 
   return (
     <>
@@ -362,22 +459,39 @@ export const MusicLibrary = memo(function MusicLibrary({
           onDropFiles={onDropFiles}
         />
 
-        <div className="library-tabs" role="tablist" aria-label="Music library views">
-          {(
-            [
-              ["featured", "Wyróżniony"],
-              ["playlists", "Playlisty"],
-              ["genres", "Gatunki"],
-              ["favorites", "Ulubione"],
-              ["recent", "Ostatni"],
-              ["about", "Informacja o mnie"],
-            ] as const
-          ).map(([tab, label]) => (
+        {/* A view switcher, NOT a tab widget.
+            This used to be `role="tablist"` + `role="tab"`, but there is no
+            `role="tabpanel"`, no `aria-controls`, no roving tabindex and no
+            arrow-key handling anywhere — so assistive tech announced a tab
+            widget whose tabs controlled nothing and had no keyboard contract.
+            A group of toggle buttons states the same thing and is fully
+            specified. (The `:focus-visible` outline is unaffected: it lives on
+            `.library-tabs button`, not on the ARIA role.) */}
+        <div
+          className="library-tabs"
+          role="group"
+          aria-label="Music library views"
+          onKeyDown={(event) => {
+            // Arrow navigation is a tablist affordance, but it is useful here
+            // too and costs nothing: six horizontally scrolling views.
+            if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+            event.preventDefault();
+            const index = LIBRARY_TABS.findIndex(([id]) => id === activeTab);
+            if (index < 0) return;
+            const nextIndex =
+              event.key === "ArrowRight"
+                ? (index + 1) % LIBRARY_TABS.length
+                : (index - 1 + LIBRARY_TABS.length) % LIBRARY_TABS.length;
+            selectTab(LIBRARY_TABS[nextIndex][0]);
+            const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>("button");
+            buttons[nextIndex]?.focus();
+          }}
+        >
+          {LIBRARY_TABS.map(([tab, label]) => (
             <button
               type="button"
-              role="tab"
               key={tab}
-              aria-selected={activeTab === tab}
+              aria-pressed={activeTab === tab}
               className={activeTab === tab ? "is-active" : undefined}
               onClick={() => selectTab(tab)}
             >
@@ -410,14 +524,19 @@ export const MusicLibrary = memo(function MusicLibrary({
                 <Icon name="music-queue" size={28} />
                 <span>Brak playlist</span>
                 <span style={{ fontSize: "0.82rem", opacity: 0.65, marginTop: "0.25rem", textAlign: "center", maxWidth: "22rem" }}>
-                  Wklej powyżej link do playlisty z YouTube lub Spotify, aby zobaczyć wszystkie jej utwory.
+                  Wklej powyżej link do playlisty z YouTube lub Spotify.
                 </span>
               </div>
             ) : (
               <div className="library-playlists-list">
                 {playlistGroups.map((group) => {
                   const isExpanded = expandedPlaylistId === group.id;
-                  const firstTrack = group.tracks[0];
+                  const firstTrack = group.spotifyCollection ?? group.tracks[0];
+                  const count = group.tracks.length;
+                  const countLabel = count === 1 ? "utwór" : count < 5 ? "utwory" : "utworów";
+                  const subtitle = group.spotifyCollection
+                    ? (group.spotifyCollection.providerKind === "album" ? "Album Spotify" : "Playlista Spotify")
+                    : `${count} ${countLabel}`;
 
                   return (
                     <article
@@ -431,7 +550,7 @@ export const MusicLibrary = memo(function MusicLibrary({
                           style={
                             group.thumbnail
                               ? {
-                                  backgroundImage: `linear-gradient(135deg, rgba(14, 25, 45, 0.18), rgba(17, 9, 28, 0.5)), url("${group.thumbnail.replace(/"/g, "%22")}")`,
+                                  backgroundImage: `linear-gradient(135deg, rgba(14, 25, 45, 0.18), rgba(17, 9, 28, 0.5)), ${cssUrl(group.thumbnail)}`,
                                 }
                               : undefined
                           }
@@ -442,12 +561,7 @@ export const MusicLibrary = memo(function MusicLibrary({
                         <div className="library-playlist-card-meta">
                           <h3 className="library-playlist-card-title">{group.title}</h3>
                           <span className="library-playlist-card-subtitle">
-                            {group.tracks.length}{" "}
-                            {group.tracks.length === 1
-                              ? "utwór"
-                              : group.tracks.length < 5
-                                ? "utwory"
-                                : "utworów"}
+                            {subtitle}
                             {group.author ? ` · ${group.author}` : ""}
                           </span>
                         </div>
@@ -470,26 +584,28 @@ export const MusicLibrary = memo(function MusicLibrary({
                               </button>
                             </KaTeXTooltip>
                           )}
-                          <button
-                            type="button"
-                            className="library-playlist-toggle-btn"
-                            aria-expanded={isExpanded}
-                            onClick={() =>
-                              setExpandedPlaylistId((prev) =>
-                                prev === group.id ? null : group.id,
-                              )
-                            }
-                          >
-                            <span>{isExpanded ? "Zwiń" : "Pokaż utwory"}</span>
-                            <Icon
-                              name="chevron-down"
-                              size={14}
-                              style={{
-                                transform: isExpanded ? "rotate(180deg)" : "none",
-                                transition: "transform 180ms ease",
-                              }}
-                            />
-                          </button>
+                          {count > 0 && (
+                            <button
+                              type="button"
+                              className="library-playlist-toggle-btn"
+                              aria-expanded={isExpanded}
+                              onClick={() =>
+                                setExpandedPlaylistId((prev) =>
+                                  prev === group.id ? null : group.id,
+                                )
+                              }
+                            >
+                              <span>{isExpanded ? "Zwiń" : "Pokaż utwory"}</span>
+                              <Icon
+                                name="chevron-down"
+                                size={14}
+                                style={{
+                                  transform: isExpanded ? "rotate(180deg)" : "none",
+                                  transition: "transform 180ms ease",
+                                }}
+                              />
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -540,7 +656,7 @@ export const MusicLibrary = memo(function MusicLibrary({
                                     style={
                                       tArt
                                         ? {
-                                            backgroundImage: `url("${tArt.replace(/"/g, "%22")}")`,
+                                            backgroundImage: cssUrl(tArt),
                                           }
                                         : undefined
                                     }
@@ -596,6 +712,7 @@ export const MusicLibrary = memo(function MusicLibrary({
             </div>
             <div className="profile-about-me-wrap">
               <textarea
+                ref={aboutMeFieldRef}
                 rows={6}
                 maxLength={4000}
                 placeholder="Opisz swój kontekst, rolę, preferencje lub nuanse (np. 'Jestem programistą, miewam spadek energii po południu, lubię małe kroki...')"
@@ -631,13 +748,19 @@ export const MusicLibrary = memo(function MusicLibrary({
         ) : (
           <>
             {activeTab === "genres" ? (
-              <div className="library-genre-filters" role="listbox" aria-label="Genres">
+              /* A toolbar of filter toggles, NOT a listbox. `KaTeXTooltip`
+                 renders a generic `<span>` wrapper around its child, so every
+                 `role="option"` was separated from the `role="listbox"` by an
+                 untyped element — the listbox exposed ZERO items to assistive
+                 tech, and a listbox also demands arrow-key navigation that was
+                 never implemented. `aria-pressed` toggle buttons are accurate
+                 and fully specified. */
+              <div className="library-genre-filters" role="group" aria-label="Genres">
                 <KaTeXTooltip formula="\text{All genres}">
                   <button
                     type="button"
-                    role="option"
                     aria-label="All genres"
-                    aria-selected={genreFilter === "all"}
+                    aria-pressed={genreFilter === "all"}
                     className={genreFilter === "all" ? "is-active" : undefined}
                     onClick={() => setGenreFilter("all")}
                   >
@@ -651,9 +774,8 @@ export const MusicLibrary = memo(function MusicLibrary({
                   >
                     <button
                       type="button"
-                      role="option"
                       aria-label={`Filter genre ${formatCategory(category)}`}
-                      aria-selected={genreFilter === category}
+                      aria-pressed={genreFilter === category}
                       className={genreFilter === category ? "is-active" : undefined}
                       onClick={() => setGenreFilter(category)}
                     >
@@ -665,9 +787,8 @@ export const MusicLibrary = memo(function MusicLibrary({
                   <KaTeXTooltip formula="\text{Tracks without a genre}">
                     <button
                       type="button"
-                      role="option"
                       aria-label="Tracks without a genre"
-                      aria-selected={genreFilter === "uncategorized"}
+                      aria-pressed={genreFilter === "uncategorized"}
                       className={
                         genreFilter === "uncategorized" ? "is-active" : undefined
                       }
@@ -733,7 +854,11 @@ export const MusicLibrary = memo(function MusicLibrary({
                       key={track.id}
                       track={track}
                       index={index}
-                      draggable={true}
+                      // Reordering is only wired up for the "featured" tab
+                      // (see handleDragOver/handleDrop). Showing the drag
+                      // cursor elsewhere looked broken: the card could be
+                      // picked up and released with nothing happening.
+                      draggable={canReorder}
                       isDragging={isBeingDragged}
                       dropPosition={currentDropPos}
                       onDragStart={handleDragStart}

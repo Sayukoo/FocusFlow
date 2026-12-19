@@ -1,6 +1,7 @@
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import type { TrackCategory } from "../../lib/gemini";
 import type { Track } from "../../types";
+import { cssUrl } from "../../lib/format";
 import { Icon } from "../ui/Icon";
 import { KaTeXTooltip } from "../ui/KaTeXTooltip";
 
@@ -63,6 +64,22 @@ export const TrackCard = memo(function TrackCard({
   const oppositeLabel = isCurrentlyEnergizing ? "Chillowe" : "Energetyczne";
   const oppositeIcon = isCurrentlyEnergizing ? "target" : "flame";
 
+  // PERF: the thumbnail is a 50–200 KB base64 `data:` URL. Building the
+  // `background-image` inline re-walked (and, before `cssUrl` grew a fast
+  // path, re-encoded) all of it on every render of every visible card. This
+  // component re-renders on each timer tick, so the library drawer was
+  // re-encoding megabytes per second.
+  const art = track.thumbnailDataUrl ?? track.thumbnail;
+  const artStyle = useMemo(
+    () =>
+      art
+        ? {
+            backgroundImage: `linear-gradient(135deg, rgba(14, 25, 45, 0.18), rgba(17, 9, 28, 0.5)), ${cssUrl(art)}`,
+          }
+        : undefined,
+    [art],
+  );
+
   return (
     <article
       className={[
@@ -121,13 +138,7 @@ export const TrackCard = memo(function TrackCard({
           <span
             className="track-card-art"
             aria-hidden="true"
-            style={
-              (track.thumbnailDataUrl ?? track.thumbnail)
-                ? {
-                    backgroundImage: `linear-gradient(135deg, rgba(14, 25, 45, 0.18), rgba(17, 9, 28, 0.5)), url("${(track.thumbnailDataUrl ?? track.thumbnail ?? "").replace(/"/g, "%22")}")`,
-                  }
-                : undefined
-            }
+            style={artStyle}
           >
             <Icon name="music" size={25} />
             <span className="track-card-play">

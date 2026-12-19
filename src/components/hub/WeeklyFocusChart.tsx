@@ -6,6 +6,7 @@ import {
   getWeeklyFocusStats,
   type FocusAnalyticsStore,
 } from "../../lib/analytics";
+import { useTodayDate } from "../../hooks/useTodayDate";
 import { Icon } from "../ui/Icon";
 import { KaTeXTooltip } from "../ui/KaTeXTooltip";
 
@@ -18,8 +19,11 @@ interface WeeklyFocusChartProps {
  * analytics chart primitives from the mobile menu — no chart library needed.
  */
 export function WeeklyFocusChart({ store }: WeeklyFocusChartProps) {
-  const weekly = useMemo(() => getWeeklyFocusStats(store), [store]);
-  const streakDays = useMemo(() => calculateStreak(store), [store]);
+  // Track the calendar day so the 7-day window and the "today" highlight do
+  // not stay pinned to yesterday after midnight.
+  const today = useTodayDate();
+  const weekly = useMemo(() => getWeeklyFocusStats(store, today), [store, today]);
+  const streakDays = useMemo(() => calculateStreak(store, today), [store, today]);
 
   return (
     <section

@@ -10,6 +10,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import type { FocusAnalyticsStore } from "../../lib/analytics";
+import { shallowEqualExcept } from "../../lib/memo";
 import type { FocusAnalyticsSummary } from "../settings/ProfilePicker";
 import { Icon } from "./Icon";
 import { MobileMenuAnalytics } from "./menu/MobileMenuAnalytics";
@@ -46,8 +47,23 @@ const FOCUSABLE_SELECTOR = [
 
 // PERF: memo — parent re-renders every timer tick; the menu is almost always
 // closed, so skip its whole framer-motion tree unless something changed.
-export const MobileMenu = memo(function MobileMenu({
-  open,
+
+/**
+ * Props that only feed rendered CONTENT (analytics). Ignored by the memo
+ * comparator while the sheet is closed; see the comparator at the bottom.
+ */
+const MOBILE_MENU_DATA_PROPS = [
+  "analyticsSummary",
+  "analyticsStore",
+  "trackCount",
+  "durationLabel",
+  "volume",
+  "favoritesOnly",
+  "windowPinned",
+  "profileLabel",
+] as const;
+
+export const MobileMenu = memo(function MobileMenu({  open,
   profileLabel,
   durationLabel,
   trackCount,
@@ -89,6 +105,23 @@ export const MobileMenu = memo(function MobileMenu({
     previousFocusRef.current = null;
     if (!previousFocus?.isConnected) return;
     previousFocus.focus({ preventScroll: true });
+  };
+
+  /**
+   * Close the sheet WITHOUT letting the exit animation restore focus.
+   *
+   * Every "quick control" here opens another surface (hub, timer dialog,
+   * cheatsheet) in the same tick as `onClose()`. `AnimatePresence`'s
+   * `onExitComplete` fires ~200-400 ms later — after the new surface has
+   * already moved focus into itself — and would then yank focus back to the
+   * hamburger button *behind* it, dropping the keyboard user outside an
+   * `aria-modal="true"` region with no visible focus.
+   *
+   * The cheatsheet button already did this by hand; the other three did not.
+   */
+  const closeWithoutRestoringFocus = () => {
+    previousFocusRef.current = null;
+    onClose();
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
@@ -150,7 +183,15 @@ export const MobileMenu = memo(function MobileMenu({
           <motion.button
             type="button"
             className="mobile-menu-backdrop"
-            aria-label="Close menu"
+            // It is a SIBLING of the role="dialog" <aside>, so it sits in
+            // neither the focus trap (`handleKeyDown` + `menuRef` are bound to
+            // the aside) nor the dialog's own subtree — yet as a labelled
+            // <button> it was still announced inside an `aria-modal="true"`
+            // region. A screen-reader user could land on it, and Shift+Tab from
+            // there escaped the trap entirely. It is a redundant affordance
+            // (the panel has its own close button, and Escape closes), so it is
+            // hidden from assistive tech and left as a pointer-only target.
+            aria-hidden="true"
             tabIndex={-1}
             onClick={onClose}
             initial={{ opacity: 0 }}
@@ -203,7 +244,10 @@ export const MobileMenu = memo(function MobileMenu({
               <button
                 type="button"
                 className="mobile-menu-icon-btn"
-                onClick={onOpenTimer}
+                onClick={() => {
+                  closeWithoutRestoringFocus();
+                  onOpenTimer();
+                }}
                 title={`Timer — ${durationLabel}`}
                 aria-label={`Timer — ${durationLabel}`}
               >
@@ -216,7 +260,10 @@ export const MobileMenu = memo(function MobileMenu({
               <button
                 type="button"
                 className="mobile-menu-icon-btn"
-                onClick={onOpenLibrary}
+                onClick={() => {
+                  closeWithoutRestoringFocus();
+                  onOpenLibrary();
+                }}
                 title={`Music library — ${trackCount} tracks`}
                 aria-label={`Music library — ${trackCount} tracks`}
               >
@@ -229,7 +276,10 @@ export const MobileMenu = memo(function MobileMenu({
               <button
                 type="button"
                 className="mobile-menu-icon-btn"
-                onClick={onOpenProfiles}
+                onClick={() => {
+                  closeWithoutRestoringFocus();
+                  onOpenProfiles();
+                }}
                 title={`Profile — ${profileLabel}`}
                 aria-label={`Profile — ${profileLabel}`}
               >
@@ -297,6 +347,11 @@ export const MobileMenu = memo(function MobileMenu({
                   type="button"
                   className="mobile-menu-icon-btn"
                   onClick={() => {
+                    // Clear the ref BEFORE closing: the exit animation's
+                    // onExitComplete would otherwise restore focus to the
+                    // hamburger button *behind* the cheatsheet we are about
+                    // to open, stealing focus out of the new dialog.
+                    previousFocusRef.current = null;
                     onClose();
                     onOpenShortcuts();
                   }}
@@ -334,4 +389,26 @@ export const MobileMenu = memo(function MobileMenu({
       ) : null}
     </AnimatePresence>
   );
+},
+/**
+ * PERF: the sheet is mounted permanently (AnimatePresence needs it) and is
+ * closed almost all the time. `analyticsSummary` and `analyticsStore` are both
+ * brand-new objects on every focus-timer tick, so the default shallow compare
+ * re-rendered the whole framer-motion tree — including the analytics rows — once
+ * per second while it was invisible.
+ *
+ * While closed, only structural props matter: the sheet is off-screen, so a
+ * data refresh cannot be observed. The moment it opens, everything is compared
+ * normally again.
+ */
+(previous, next) => {
+  if (previous.open !== next.open) return false;
+  if (!next.open) {
+    return shallowEqualExcept(
+      previous as unknown as Record<string, unknown>,
+      next as unknown as Record<string, unknown>,
+      MOBILE_MENU_DATA_PROPS,
+    );
+  }
+  return false;
 });

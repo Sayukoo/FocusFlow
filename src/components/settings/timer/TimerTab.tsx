@@ -21,8 +21,7 @@ export function TimerTab({
   return (
     <button
       type="button"
-      role="tab"
-      aria-selected={active}
+      aria-pressed={active}
       aria-label={ariaLabel ?? label}
       className={active ? "timer-tab is-active" : "timer-tab"}
       onClick={onClick}

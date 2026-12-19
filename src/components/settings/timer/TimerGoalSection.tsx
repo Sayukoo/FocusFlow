@@ -1,6 +1,7 @@
 import { motion } from "framer-motion";
 import type { RefObject } from "react";
 import type { MiniGoal, TimerSettings } from "../../../types";
+import { MIN_GOAL_LENGTH, normalizeGoal } from "../../../lib/timer";
 import { Icon } from "../../ui/Icon";
 import { KaTeXTooltip } from "../../ui/KaTeXTooltip";
 import { MiniGoalChecklist } from "../../tasks/MiniGoalChecklist";
@@ -55,7 +56,9 @@ export function TimerGoalSection({
             formula={
               miniGoalsLoading
                 ? "\\text{Generating mini-goals}"
-                : "\\text{Generate mini-goals}"
+                : normalizeGoal(goalDraft).length < MIN_GOAL_LENGTH
+                  ? `\\text{Wpisz co najmniej ${MIN_GOAL_LENGTH} znaków}`
+                  : "\\text{Generate mini-goals}"
             }
           >
             <button
@@ -71,7 +74,7 @@ export function TimerGoalSection({
                   : "Generate mini goals"
               }
               aria-busy={miniGoalsLoading}
-              disabled={miniGoalsLoading}
+              disabled={miniGoalsLoading || normalizeGoal(goalDraft).length < MIN_GOAL_LENGTH}
               onClick={() => void onRequestMiniGoals()}
             >
               <Icon name="sparkles" size={14} />
@@ -89,7 +92,13 @@ export function TimerGoalSection({
           maxLength={300}
           placeholder="Wpisz lub stwórz główne zadanie…"
           value={goalDraft}
-          aria-label={settings.kind === "infinite" ? "Finite goal" : "Work goal"}
+          aria-label={
+            // NOTE: was inverted — infinite mode announced itself as
+            // "Finite goal". Keep the finite label unchanged.
+            settings.kind === "infinite"
+              ? "Goal without a time limit"
+              : "Work goal"
+          }
           aria-invalid={Boolean(goalError)}
           aria-describedby={goalError ? "timer-goal-error" : undefined}
           required={settings.kind !== "infinite"}
@@ -158,6 +167,8 @@ export function TimerGoalSection({
             mainGoal={goalDraft}
             userAboutMe={settings.userAboutMe}
             workDurationMinutes={settings.workDurationMinutes}
+            timerKind={settings.kind === "intervals" ? "intervals" : "timer"}
+            breakDurationMinutes={settings.breakDurationMinutes}
             label="Mini goals"
             onChange={onMiniGoalsChange}
           />

@@ -39,6 +39,21 @@
   box-sizing: border-box;
 }
 
+/* Visually hidden, still announced by screen readers. Without this rule the
+   "sr-only" headings/paragraphs in the Timer Settings dialog were painted
+   on screen as stray body text. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 html,
 body,
 #root {
@@ -121,6 +136,7 @@ button {
   width: 100%;
   height: 100%;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto 1fr auto;
   overflow: hidden;
   isolation: isolate;
@@ -130,7 +146,10 @@ button {
 
 .focus-atmosphere {
   position: absolute;
-  inset: -10%;
+  /* PERF: this layer is static (only its background transitions), so it needs
+     no oversizing at all. It was `inset: -10%` — 1.2x1.44 the viewport for
+     nothing. */
+  inset: 0;
   background:
     radial-gradient(ellipse at 30% 20%, rgba(120, 70, 40, 0.55), transparent 45%),
     radial-gradient(ellipse at 70% 70%, rgba(30, 50, 90, 0.5), transparent 50%),
@@ -147,12 +166,19 @@ button {
 .focus-atmosphere::before {
   content: "";
   position: absolute;
-  inset: 0;
+  /* PERF: must cover the parent's transform extremes (atmosphere-orbit peaks
+     at scale 1.09 / rotate 1.4deg), so -6% is the minimum that keeps the
+     animation from revealing an edge. */
+  inset: -6%;
   background:
     radial-gradient(ellipse at 62% 34%, rgba(157, 214, 255, 0.07), transparent 42%),
     radial-gradient(ellipse at 24% 78%, rgba(200, 140, 104, 0.08), transparent 46%);
   mix-blend-mode: screen;
   animation: atmosphere-orbit 34s ease-in-out infinite alternate;
+  /* Infinite animation + non-normal blend mode: promote it, otherwise this
+     full-screen layer is re-painted into its group's texture on the main
+     thread every single frame. */
+  will-change: transform, opacity;
   pointer-events: none;
 }
 
@@ -230,7 +256,12 @@ button {
 /* Shared image layer base */
 .thumbnail-bg__img {
   position: absolute;
-  inset: -14%;
+  /* PERF: must cover the drift keyframes, whose extreme is
+     `scale(1.17) translate(2.2%, 2.2%)` — that requires a linear size of
+     ~0.855, i.e. `inset: -8%`. At `-14%` these layers were 1.28x1.64 the
+     viewport, so the three of them blended ~6.4x viewport area per frame for
+     no visual gain (a `cover` background is already larger than the box). */
+  inset: -8%;
   background-repeat: no-repeat;
   background-position: center;
   background-size: cover;
@@ -240,8 +271,16 @@ button {
 }
 
 /* FAR — heavily blurred, cool-tinted, slow drift */
+/* PERF note on the blur radii below: a CSS blur costs roughly O(radius) per
+   pixel per pass (Skia approximates with three box blurs), so 64px over a
+   full-screen layer is ~3 G samples for ONE raster. These layers are stacked
+   three deep, veiled by `.thumbnail-bg__overlay` and darkened to 0.54-0.72
+   brightness, so no high-frequency detail survives to be resolved at 64px — the
+   radii are therefore well past the point of visible difference, and the cost
+   lands exactly on track change (when the crossfade runs and jank is most
+   visible), on resize, and on any raster-scale change. */
 .thumbnail-bg__img--far {
-  filter: blur(64px) saturate(1.3) brightness(0.72) contrast(1.04);
+  filter: blur(40px) saturate(1.3) brightness(0.72) contrast(1.04);
   opacity: 0.78;
   mix-blend-mode: normal;
   animation: tbg-drift-far 22s ease-in-out alternate infinite;
@@ -249,7 +288,7 @@ button {
 
 /* MID — keeps the thumbnail palette vivid while adding a soft color wash */
 .thumbnail-bg__img--mid {
-  filter: blur(38px) saturate(1.55) brightness(0.64) contrast(1.05);
+  filter: blur(26px) saturate(1.55) brightness(0.64) contrast(1.05);
   opacity: 0.62;
   mix-blend-mode: screen;
   animation: tbg-drift-mid 17s ease-in-out alternate infinite;
@@ -257,7 +296,7 @@ button {
 
 /* NEAR — light blur and a slow breathing color pulse */
 .thumbnail-bg__img--near {
-  filter: blur(22px) saturate(1.8) brightness(0.54) contrast(1.06);
+  filter: blur(15px) saturate(1.8) brightness(0.54) contrast(1.06);
   opacity: 0.54;
   mix-blend-mode: screen;
   animation: tbg-drift-near 14s ease-in-out alternate infinite, tbg-breathe 6s ease-in-out infinite;
@@ -269,12 +308,12 @@ button {
 }
 
 .thumbnail-bg.is-playing .thumbnail-bg__img--mid {
-  filter: blur(34px) saturate(1.7) brightness(0.7) contrast(1.05);
+  filter: blur(22px) saturate(1.7) brightness(0.7) contrast(1.05);
   opacity: 0.68;
 }
 
 .thumbnail-bg.is-playing .thumbnail-bg__img--far {
-  filter: blur(58px) saturate(1.4) brightness(0.78) contrast(1.04);
+  filter: blur(34px) saturate(1.4) brightness(0.78) contrast(1.04);
   opacity: 0.84;
 }
 
@@ -343,7 +382,10 @@ button {
 
 .thumbnail-bg__palette {
   position: absolute;
-  inset: -18%;
+  /* PERF: tbg-palette-drift peaks at `scale(1.09) translate(2%, 1.5%)`, needing
+     a linear size of ~0.917 → `inset: -6%`. It was `-18%` (1.36x1.85 the
+     viewport), which also inflated the aurora pseudo-element below it. */
+  inset: -6%;
   background:
     radial-gradient(
       ellipse at 18% 16%,
@@ -392,7 +434,16 @@ button {
 .thumbnail-bg.is-playing .thumbnail-bg__palette::after {
   content: "";
   position: absolute;
+  /* PERF: `will-change` because this is an infinite transform on a
+     `mix-blend-mode: overlay` layer — without promotion it is re-painted into
+     its group's texture on the main thread every frame.
+     The `inset` stays at -30%: this is the one layer whose SIZE IS the design.
+     `tbg-aurora-sweep` translates ±38% and is only opaque mid-travel, so the
+     box has to be wide enough to travel across the screen while visible.
+     Shrinking the parent (see `.thumbnail-bg__palette`) already cut this box
+     from 4.74x to ~2.6x viewport area. */
   inset: -30%;
+  will-change: transform, opacity;
   background: linear-gradient(
     115deg,
     transparent 32%,
@@ -544,13 +595,56 @@ button {
   isolation: isolate;
 }
 
-.remote-player-host--spotify {
+.spotify-embed-frame {
   height: 80px;
 }
 
 .remote-player-host--spotify-playlist {
   width: min(28rem, 42vw);
-  height: min(22rem, calc(100vh - 11rem));
+}
+
+.remote-player-host--spotify-playlist .spotify-embed-frame {
+  height: 152px;
+}
+
+.remote-player-host--spotify a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.75rem;
+  padding: 0.35rem 0.55rem;
+  color: inherit;
+  font-size: 0.78rem;
+  text-decoration: none;
+}
+
+.remote-player-host--spotify a:hover {
+  background: rgba(255, 255, 255, 0.08);
+  text-decoration: underline;
+}
+
+.remote-player-host--spotify a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+
+.remote-player-host--spotify p {
+  margin: 0.45rem 0.65rem 0;
+  font-size: 0.75rem;
+  text-align: center;
+}
+
+.focus-shell.is-window-pinned .remote-player-host--spotify {
+  position: relative;
+  grid-row: 3;
+  inset: auto;
+  width: auto;
+  margin: 0 0.5rem 0.5rem;
+}
+
+.focus-shell.is-window-pinned .spotify-embed-frame {
+  height: 80px;
 }
 
 .remote-player-host--soundcloud {
@@ -579,14 +673,8 @@ button {
   border: 0;
 }
 
-@keyframes drift {
-  from {
-    transform: scale(1) translate3d(0, 0, 0);
-  }
-  to {
-    transform: scale(1.06) translate3d(-2%, 1%, 0);
-  }
-}
+/* `@keyframes drift` used to live here. Nothing referenced it — the animated
+   thumbnail layers use the `tbg-drift-*` keyframes. */
 
 .focus-top {
   position: relative;
@@ -1130,32 +1218,49 @@ button {
   opacity: 0.35;
 }
 
-@keyframes profile-popover-in {
-  from {
-    opacity: 0;
-    transform: translateY(-0.35rem) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
+/* `@keyframes profile-popover-in` used to live here; superseded by
+   `profilePopoverGlassIn`, which is what the popover actually animates. */
 
 /* Mode dot inside the profile pill breathes so the active mode is
-   perceivable peripherally, without reading any text. */
+   perceivable peripherally, without reading any text.
+
+   PERF: the halo moved to a pseudo-element whose `opacity` is animated.
+   Animating `box-shadow` is not compositable — each keyframe step re-rasterizes
+   the element on the main thread, and this dot breathes forever. */
 .mode-dot {
+  position: relative;
+  box-shadow: 0 0 0.6rem rgba(236, 143, 112, 0.42);
   animation: mode-dot-breathe 4.5s ease-in-out infinite;
+}
+
+.mode-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0.85rem rgba(236, 143, 112, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  animation: mode-dot-halo 4.5s ease-in-out infinite;
 }
 
 @keyframes mode-dot-breathe {
   0%,
   100% {
-    box-shadow: 0 0 0.35rem rgba(236, 143, 112, 0.25);
     transform: scale(1);
   }
   50% {
-    box-shadow: 0 0 0.85rem rgba(236, 143, 112, 0.55);
     transform: scale(1.08);
+  }
+}
+
+@keyframes mode-dot-halo {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  50% {
+    opacity: 1;
   }
 }
 
@@ -1164,10 +1269,15 @@ button {
   letter-spacing: 0.01em;
 }
 
+/* Decorative overlays hide their scrollbars. `.mini-goals-list` is
+   deliberately NOT in either list: it really does scroll (`max-height: 8rem`)
+   and it is where the user edits their subtasks, so with a hidden scrollbar
+   everything past the fourth row vanished with no cue that it scrolled.
+   `.mini-subgoals-list` and `.timer-goal-input` never scroll at all, so their
+   rules are inert; they are kept only so a future `overflow` is consistent. */
 .focus-center,
 .focus-mini-goals,
 .mini-goals-wrapper,
-.mini-goals-list,
 .mini-subgoals-list,
 .timer-goal-input {
   scrollbar-width: none;
@@ -1177,12 +1287,33 @@ button {
 .focus-center::-webkit-scrollbar,
 .focus-mini-goals::-webkit-scrollbar,
 .mini-goals-wrapper::-webkit-scrollbar,
-.mini-goals-list::-webkit-scrollbar,
 .mini-subgoals-list::-webkit-scrollbar,
 .timer-goal-input::-webkit-scrollbar {
   width: 0;
   height: 0;
   display: none;
+}
+
+.mini-goals-list {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+}
+
+.mini-goals-list::-webkit-scrollbar {
+  width: 0.35rem;
+}
+
+.mini-goals-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.mini-goals-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.mini-goals-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.4);
 }
 
 .focus-center {
@@ -1191,7 +1322,12 @@ button {
   overflow: auto;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  /* `safe` matters: with plain `center`, content taller than this scroll
+     container overflows BOTH ends and the overflowing start portion cannot be
+     scrolled to. The scrollbar is hidden (above), so the clipped countdown
+     and goal simply vanished in short windows. `safe` keeps the centring
+     while degrading to `flex-start` once the content no longer fits. */
+  justify-content: safe center;
   gap: 0.85rem;
   text-align: center;
   padding: clamp(1.2rem, 3vh, 2.5rem) 1rem 1.5rem;
@@ -1206,7 +1342,11 @@ button {
   font-weight: 500;
 }
 
-.timer-goal {
+/* The main-screen goal. The component renders `.timer-goal-text-btn`; this
+   used to be spelled `.timer-goal`, which matched nothing, so every rule in
+   this family (including the pinned-mode compaction further down) was dead
+   and the goal rendered at the desktop size inside the 360px pin window. */
+.timer-goal-text-btn {
   width: min(52rem, calc(100vw - 2rem));
   max-width: 100%;
   margin: -0.1rem 0 0;
@@ -1280,7 +1420,11 @@ button {
   gap: 0.7rem;
 }
 
-.focus-mini-goals--flat .mini-goals-list li:last-child {
+/* `li:last-child` is always the "add subtask" row — MiniGoalChecklist appends
+   `<li className="mini-goal-add-item">` as the final child — so the old rule
+   stripped the separator from the add row instead of from the last real
+   subtask. Target the add row explicitly. */
+.focus-mini-goals--flat .mini-goals-list .mini-goal-add-item {
   border-bottom: 0;
 }
 
@@ -1330,7 +1474,20 @@ button {
   cursor: default;
   user-select: none;
   text-shadow: 0 10px 40px rgba(0, 0, 0, 0.35);
-  transition: text-shadow var(--dur-slow) var(--ease-gentle);
+  /* No `transition: text-shadow` — nothing in the stylesheet ever changes
+     `text-shadow` on this element (the final-minute halo only changes the
+     `::before` background), so the declaration was inert while making Blink
+     watch a paint-heavy property on the element that re-rasterizes once per
+     second. */
+}
+
+/* The countdown is the largest element on screen and is focusable
+   (role="button" for the confetti easter egg), but it had no focus indicator
+   at all — a keyboard user tabbed onto it with no visible focus anywhere. */
+.timer-display:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.65);
+  outline-offset: 6px;
+  border-radius: 1.5rem;
 }
 
 /* The countdown breathes with a soft luminous halo — the heartbeat of the app. */
@@ -1412,9 +1569,13 @@ button {
   gap: 0.16rem;
   padding: 0.16rem;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.05);
+  /* PERF: no `backdrop-filter`. This pill is ALWAYS visible in the header, so
+     its 20px blur re-ran against the infinitely animating thumbnail backdrop on
+     every frame of the entire session — the one blur in the file that is never
+     even conditionally applied. A slightly more opaque pill is
+     visually equivalent here. */
+  background: rgba(255, 255, 255, 0.07);
   border: 1px solid rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(20px);
   -webkit-app-region: no-drag !important;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
 }
@@ -1561,13 +1722,186 @@ button {
   animation: goal-fade-in 400ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+.timer-goal-inline-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: min(36rem, calc(100vw - 2.5rem));
+  max-width: 100%;
+}
+
 .timer-goal-inline-form {
   display: flex;
   justify-content: center;
   align-items: center;
-  width: min(34rem, calc(100vw - 3rem));
+  width: 100%;
   max-width: 100%;
-  margin: 0.65rem 0 0.35rem;
+  margin: 0;
+  padding-left: 2.75rem;
+}
+
+/* Direct editing stays visually quiet, including in the corner player. */
+.timer-goal-inline-form textarea.timer-goal-input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  min-height: 2.75rem;
+  max-height: 7.5em;
+  margin: 0;
+  padding: 0.65rem 0.2rem;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  resize: none;
+  color: rgba(255, 255, 255, 0.94);
+  font: inherit;
+  font-size: clamp(1rem, 2vw, 1.25rem);
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+  overflow-wrap: anywhere;
+  animation: none;
+}
+
+.timer-goal-inline-form textarea.timer-goal-input::placeholder {
+  color: rgba(255, 255, 255, 0.52);
+  font-weight: 400;
+}
+
+.timer-goal-inline-form textarea.timer-goal-input:focus {
+  border-bottom-color: rgba(166, 216, 255, 0.45);
+}
+
+.timer-goal-inline-form textarea.timer-goal-input.is-required-error {
+  border-bottom-color: #fca5a5;
+}
+
+.inline-goal-ai-tip {
+  flex: 0 0 2.75rem;
+  align-self: center;
+}
+
+.inline-goal-ai-btn {
+  display: inline-flex;
+  width: 2.75rem;
+  height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #c4b5fd;
+  cursor: pointer;
+  transition: background 180ms ease, color 180ms ease;
+}
+
+.inline-goal-ai-btn:hover,
+.inline-goal-ai-btn:focus-visible {
+  background: rgba(196, 181, 253, 0.12);
+  color: #ede9fe;
+}
+
+.inline-goal-ai-btn:focus-visible {
+  outline: 1px solid #c4b5fd;
+  outline-offset: -3px;
+}
+
+.inline-goal-ai-btn[aria-disabled="true"],
+.inline-goal-ai-btn:disabled {
+  color: rgba(255, 255, 255, 0.3);
+  cursor: default;
+}
+
+.inline-goal-ai-btn.is-loading svg {
+  animation: inline-goal-pulse 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes inline-goal-pulse {
+  to { opacity: 0.35; transform: scale(0.8); }
+}
+
+.inline-goal-hint,
+.inline-goal-status {
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 0.72rem;
+  line-height: 1.5;
+}
+
+.inline-goal-hint:not(.is-error) {
+  position: absolute;
+  top: 100%;
+  right: 2.75rem;
+  opacity: 0;
+}
+
+.timer-goal-inline-wrap:focus-within .inline-goal-hint {
+  opacity: 1;
+}
+
+.inline-goal-hint.is-error,
+.inline-goal-status.is-error {
+  color: #fca5a5;
+}
+
+.inline-goal-clarification {
+  display: grid;
+  width: 100%;
+  gap: 0.35rem;
+  padding: 0.5rem 0;
+  text-align: left;
+  font-size: 0.78rem;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.inline-goal-clarification > div {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.inline-goal-clarification input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  min-height: 2.75rem;
+  border: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 0;
+  background: transparent;
+  color: #fff;
+}
+
+.inline-goal-clarification input:focus-visible {
+  outline: 1px solid #c4b5fd;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inline-goal-ai-btn.is-loading svg { animation: none; }
+}
+
+.timer-goal-inline-form.is-goal-required-shake {
+  animation: timer-goal-shake 420ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes timer-goal-shake {
+  10%, 90% {
+    transform: translate3d(-1px, 0, 0);
+  }
+  20%, 80% {
+    transform: translate3d(2px, 0, 0);
+  }
+  30%, 50%, 70% {
+    transform: translate3d(-4px, 0, 0);
+  }
+  40%, 60% {
+    transform: translate3d(4px, 0, 0);
+  }
 }
 
 input.timer-goal-input {
@@ -1585,8 +1919,49 @@ input.timer-goal-input {
   font-weight: 500;
   text-align: center;
   outline: none;
-  transition: all 180ms ease;
+  /* PERF: not `transition: all` — this element re-styles every second via the
+     timer tick and carries an infinite box-shadow animation while focused, so a
+     wildcard transition makes Blink diff every property on every change. */
+  transition:
+    background 180ms ease,
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    color 180ms ease;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+}
+
+input.timer-goal-input.is-required-error {
+  border-color: rgba(248, 113, 113, 0.7);
+  box-shadow: 0 0 24px rgba(248, 113, 113, 0.28), 0 2px 10px rgba(0, 0, 0, 0.3);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.timer-goal-required-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.25rem;
+  padding: 0.3rem 0.85rem;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(248, 113, 113, 0.4);
+  color: #fca5a5;
+  font-size: 0.82rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  animation: goal-required-pop 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes goal-required-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 input.timer-goal-input::placeholder {
@@ -1606,32 +1981,13 @@ input.timer-goal-input:focus {
   box-shadow: 0 0 24px rgba(166, 216, 255, 0.2), 0 2px 10px rgba(0, 0, 0, 0.3);
 }
 
-.timer-goal-input {
-  display: block;
-  height: calc(3.9em + 0.6rem);
-  max-height: calc(3.9em + 0.6rem);
-  overflow: hidden;
-  resize: none;
-  white-space: pre-wrap;
-}
-
-.timer-goal-input::placeholder {
-  color: rgba(255, 255, 255, 0.32);
-  text-shadow: none;
-}
-
-.timer-goal-input:hover {
-  background: rgba(255, 255, 255, 0.04);
-  border-color: rgba(255, 255, 255, 0.1);
-}
-
-.timer-goal-input:focus {
-  outline: none;
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(166, 216, 255, 0.35);
-  box-shadow: 0 0 16px rgba(166, 216, 255, 0.15);
-  color: #ffffff;
-}
+/* Removed: a duplicate `.timer-goal-input` family (plus its ::placeholder,
+   :hover and :focus variants) that sat AFTER the `input.timer-goal-input`
+   rules above but at LOWER specificity, so every one of its declarations was
+   discarded. It was written for a multi-line textarea (`3.9em` height,
+   `white-space: pre-wrap`, `resize: none`) while the element is an
+   `<input type="text">` — keeping it only invited the next reader to tune
+   rules that could never take effect. */
 
 .timer-goal-text-btn {
   cursor: pointer;
@@ -1647,30 +2003,12 @@ input.timer-goal-input:focus {
   transform: translateY(0) scale(0.98);
 }
 
-.timer-goal-text-btn.is-placeholder {
-  color: rgba(255, 255, 255, 0.42);
-  font-weight: 500;
-  font-style: normal;
-  font-size: clamp(1rem, 2.2vw, 1.25rem);
-  text-shadow: none;
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px dashed rgba(255, 255, 255, 0.16);
-  border-radius: 999px;
-  padding: 0.35rem 1.1rem;
-  width: auto;
-  max-width: 90%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.timer-goal-text-btn.is-placeholder:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(166, 216, 255, 0.4);
-  box-shadow: 0 0 16px rgba(166, 216, 255, 0.12);
-  transform: translateY(-1px);
-}
+/* Removed: a dashed-pill `.timer-goal-text-btn.is-placeholder` style family.
+   It styled a "click to create a goal" button that the component no longer
+   renders — an empty goal now shows an auto-focused inline input instead,
+   which is strictly better (no extra click). Unlike the final-minute halo and
+   the cover float, this was a deliberate UI replacement, not a feature left
+   switched off, so the rules were dead rather than dormant. */
 
 @keyframes goal-fade-in {
   from {
@@ -1907,15 +2245,17 @@ input.timer-goal-input:focus {
   animation: cover-float 5.4s ease-in-out infinite;
 }
 
+/* PERF: transform only. The keyframes previously also animated `box-shadow`,
+   which is not compositable — every step re-rasterized the 4.4rem cover on the
+   main thread for the whole time music was playing, to move a shadow by 6px
+   that the transform already implies. */
 @keyframes cover-float {
   0%,
   100% {
     transform: translateY(0) rotate(0deg);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
   }
   50% {
     transform: translateY(-3px) rotate(0.6deg);
-    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.45);
   }
 }
 
@@ -2058,6 +2398,24 @@ input.timer-goal-input:focus {
   color: #ffffff;
 }
 
+/* Repeat toggle: idle looks like the other transport buttons, active glows
+   violet so looping the current track is visible at a glance. */
+.repeat-btn {
+  border: 1px solid transparent;
+}
+
+.repeat-btn.is-active {
+  border-color: rgba(167, 139, 250, 0.55);
+  background: rgba(139, 92, 246, 0.18);
+  color: #d6c6ff;
+  box-shadow: 0 0 14px rgba(139, 92, 246, 0.28);
+}
+
+.repeat-btn.is-active:hover {
+  background: rgba(139, 92, 246, 0.28);
+  color: #ffffff;
+}
+
 .speed-control-container {
   position: relative;
   display: inline-flex;
@@ -2132,26 +2490,24 @@ input.timer-goal-input:focus {
   padding: 0.6rem;
   border-radius: 0.85rem;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(14, 18, 28, 0.94);
-  backdrop-filter: blur(20px) saturate(1.4);
-  -webkit-backdrop-filter: blur(20px) saturate(1.4);
+  /* PERF: flat near-opaque background instead of `blur(20px) saturate(1.4)`
+     against the never-idle animated backdrop (see `.timer-settings-backdrop`). */
+  background: rgba(14, 18, 28, 0.985);
   box-shadow: 0 16px 36px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   animation: speed-popover-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* PERF: no `filter: blur()` here. The popover background is 94% opaque, so the
+   blur contributes ~3% of the final pixel while forcing a re-raster of the
+   surface ~11 times over 180 ms. The opacity + scale reads identically. */
 @keyframes speed-popover-in {
   from {
     opacity: 0;
     transform: translate(-50%, 10px) scale(0.92);
-    filter: blur(4px);
-  }
-  60% {
-    filter: blur(0);
   }
   to {
     opacity: 1;
     transform: translate(-50%, 0) scale(1);
-    filter: blur(0);
   }
 }
 
@@ -2279,21 +2635,40 @@ input.timer-goal-input:focus {
 }
 
 /* While music plays the button emits a slow heartbeat ring —
-   visible proof that sound is flowing without any text label. */
-.play-btn.is-playing {
+   visible proof that sound is flowing without any text label.
+
+   PERF: the ring is a pseudo-element with animated `opacity` + `transform`.
+   Animating `box-shadow` on the button itself is not compositable, so it
+   re-rasterized the button on the main thread every step for as long as music
+   was playing. */
+.play-btn {
+  position: relative;
+}
+
+.play-btn.is-playing::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  opacity: 0;
+  pointer-events: none;
   animation: play-heartbeat 3.2s ease-in-out infinite;
 }
 
 @keyframes play-heartbeat {
   0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0);
+    opacity: 0;
+    transform: scale(1);
   }
   45% {
-    box-shadow: 0 0 0 5px rgba(255, 255, 255, 0.07);
+    opacity: 0.28;
+    transform: scale(1.16);
   }
   60% {
-    box-shadow: 0 0 0 9px rgba(255, 255, 255, 0.04);
+    opacity: 0.12;
+    transform: scale(1.28);
   }
 }
 
@@ -2334,7 +2709,14 @@ input.timer-goal-input:focus {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
+  /* PERF: the height is RESERVED with margin and only the visible thickness is
+     animated. `transition: height` (see below) relaid out `.seek-row`, then
+     `.transport`, then `.focus-bottom`, then the whole shell's
+     `grid-template-rows` — re-centring the timer column on every hover of the
+     seek bar. `margin` is honoured on `input[type=range]` and the row is
+     `align-items: center`, so the box stays the same size either way. */
   height: 0.28rem;
+  margin: 0.05rem 0;
   border-radius: 999px;
   background: linear-gradient(
     to right,
@@ -2345,7 +2727,11 @@ input.timer-goal-input:focus {
   );
   outline: none;
   cursor: pointer;
-  transition: height var(--dur-base) var(--ease-smooth), background var(--dur-base) var(--ease-smooth), box-shadow var(--dur-base) var(--ease-smooth);
+  /* PERF: no `height` here — see the `margin` note above. Height changes are
+     layout-triggering; background and box-shadow are not. */
+  transition:
+    background var(--dur-base) var(--ease-smooth),
+    box-shadow var(--dur-base) var(--ease-smooth);
 }
 
 .seek:hover {
@@ -2385,7 +2771,12 @@ input.timer-goal-input:focus {
   box-shadow: 0 0 12px rgba(255, 255, 255, 0.85), 0 2px 8px rgba(0, 0, 0, 0.5);
 }
 
-.seek,
+/* NB: this used to read `.seek, .volume input`, which sat AFTER the `.seek`
+   rule above and — at identical specificity — overwrote its `background`
+   gradient and `height`. The `--seek-pct` fill written by PlaybackControls
+   then had no rule referencing it, so the progress bar never showed any
+   playback position. `.seek` keeps its own styling; only the plain track
+   styling is shared here. */
 .volume input {
   -webkit-appearance: none;
   appearance: none;
@@ -2394,17 +2785,6 @@ input.timer-goal-input:focus {
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.22);
   outline: none;
-}
-
-.seek::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 0.85rem;
-  height: 0.85rem;
-  border-radius: 50%;
-  background: #fff;
-  border: 0;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.2);
 }
 
 .volume {
@@ -2499,17 +2879,68 @@ input.timer-goal-input:focus {
   color: rgba(255, 255, 255, 0.85);
 }
 
-.toast {
+/* Error toast. MUST stay `position: absolute`: `.focus-shell` is a
+   `grid-template-rows: auto 1fr auto` container and every other child is out
+   of flow, so an in-flow toast would create an implicit 4th row and steal
+   height from the centred timer. */
+.error-toast {
   position: absolute;
-  right: 1.25rem;
+  left: 50%;
   bottom: 6.5rem;
   z-index: 5;
-  width: 2.4rem;
-  height: 2.4rem;
-  border-radius: 999px;
-  background: rgba(255, 70, 80, 0.9);
-  color: white;
-  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  max-width: min(28rem, calc(100% - 2.5rem));
+  padding: 0.55rem 0.55rem 0.55rem 0.9rem;
+  border: 1px solid rgba(255, 120, 128, 0.35);
+  border-radius: 0.7rem;
+  background: rgba(58, 14, 20, 0.92);
+  box-shadow: 0 14px 40px -12px rgba(0, 0, 0, 0.75);
+  transform: translateX(-50%);
+  animation: errorToastIn 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes errorToastIn {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(0.5rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+.error-toast-text {
+  color: rgba(255, 226, 228, 0.95);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.error-toast-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.4rem;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.75);
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease;
+}
+
+.error-toast-close:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+.error-toast-close:focus-visible {
+  outline: 2px solid rgba(166, 216, 255, 0.85);
+  outline-offset: 2px;
 }
 
 .timer-settings-overlay {
@@ -2524,11 +2955,15 @@ input.timer-goal-input:focus {
   isolation: isolate;
 }
 
+/* PERF: a flat scrim instead of `backdrop-filter: blur(12px) saturate(1.08)`.
+   The thumbnail backdrop below animates INFINITELY, so a backdrop-filter here
+   can never be cached: Chromium re-runs the blur and reads back the backdrop
+   texture on every compositor frame for as long as the dialog is open. The
+   slightly more opaque flat background is visually near-identical. */
 .timer-settings-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(2, 5, 8, 0.62);
-  backdrop-filter: blur(12px) saturate(1.08);
+  background: rgba(3, 5, 9, 0.8);
 }
 
 .timer-settings-card {
@@ -2547,7 +2982,10 @@ input.timer-goal-input:focus {
   box-shadow:
     0 1.5rem 4rem rgba(0, 0, 0, 0.48),
     inset 0 1px rgba(255, 255, 255, 0.11);
-  will-change: transform, opacity;
+  /* PERF: no `will-change` here. This card has no animation and no transform or
+     opacity transition, so the hint permanently promoted a 35rem x 44rem box
+     (with a 4rem box-shadow) for the whole lifetime of the dialog, for nothing.
+     The panel that DOES animate (`.library-panel`) declares its own. */
 }
 
 .timer-settings-atmosphere {
@@ -2770,6 +3208,18 @@ input.timer-goal-input:focus {
   color: rgba(255, 255, 255, 0.5);
 }
 
+.app-lock-limit-note {
+  margin: 0.4rem 0 0;
+  font-size: 0.62rem;
+  font-style: italic;
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.app-lock-item input:disabled + .app-lock-item-title,
+.app-lock-item input:disabled ~ .app-lock-item-process {
+  opacity: 0.45;
+}
+
 .app-lock-list {
   display: grid;
   gap: 0.3rem;
@@ -2950,6 +3400,28 @@ input.timer-goal-input:focus {
 
 .timer-custom input::placeholder {
   color: rgba(255, 255, 255, 0.45);
+}
+
+/* Invalid custom duration: native min/max validation never runs (there is
+   no <form>), so the invalid state must be surfaced explicitly. */
+.timer-custom {
+  flex-wrap: wrap;
+}
+
+.timer-custom input[aria-invalid="true"] {
+  color: #ffb4b4;
+  background: rgba(255, 80, 80, 0.08);
+  text-shadow: 0 0 12px rgba(255, 90, 90, 0.35);
+}
+
+.timer-custom-error {
+  flex-basis: 100%;
+  margin: 0.3rem 0 0;
+  padding: 0 0.8rem 0.35rem;
+  color: #ffa8a8;
+  font-size: 0.62rem;
+  line-height: 1.3;
+  text-align: left;
 }
 
 .timer-unit-toggle {
@@ -3310,7 +3782,10 @@ input.timer-goal-input:focus {
 
 .mini-goal-main-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  /* Four tracks: checkbox · text · delete · optional AI-breakdown button.
+     With only three, the AI button was auto-placed into an implicit second
+     row and dropped below the checkbox, left-aligned. */
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 0.45rem;
   width: 100%;
@@ -3404,6 +3879,36 @@ input.timer-goal-input:focus {
   50% {
     box-shadow: 0 0 14px rgba(166, 216, 255, 0.45);
   }
+}
+
+.mini-goals-breakdown-error {
+  margin: 0 0 0.35rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid rgba(255, 154, 154, 0.24);
+  border-radius: 0.5rem;
+  background: rgba(255, 90, 90, 0.08);
+  color: #ffb4b4;
+  font-size: 0.62rem;
+  line-height: 1.35;
+}
+
+.mini-goal-main-row:hover .mini-subgoal-delete-btn,
+.mini-subgoal-delete-btn:focus-visible {
+  opacity: 1;
+}
+
+.mini-goals-list > li { position: relative; }
+
+.mini-goal-add-input[aria-invalid="true"] {
+  color: #ffb4b4;
+  background: rgba(255, 80, 80, 0.08);
+}
+
+.mini-goal-add-limit {
+  padding: 0.2rem 0.35rem;
+  color: rgba(255, 255, 255, 0.3);
+  font-size: 0.6rem;
+  font-style: italic;
 }
 
 .mini-subgoal-delete-btn {
@@ -3538,7 +4043,9 @@ input.timer-goal-input:focus {
   font-size: 0.68rem;
   line-height: 1.2;
   overflow: hidden;
-  text-overflow: clip;
+  /* "clip" truncated long subtasks mid-glyph with no hint that text was
+     hidden; an ellipsis at least signals the overflow. */
+  text-overflow: ellipsis;
   white-space: nowrap;
   transition:
     background 160ms ease,
@@ -3549,6 +4056,8 @@ input.timer-goal-input:focus {
 
 .mini-goal-input:hover {
   background: rgba(255, 255, 255, 0.045);
+  /* A faint underline signals "this is editable" without adding a box. */
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.1);
 }
 
 .mini-goal-input:focus {
@@ -3672,6 +4181,13 @@ input.timer-goal-input:focus {
   justify-content: flex-end;
 }
 
+/* The hub stays mounted while closed so in-progress edits (e.g. the
+   "Informacje o mnie" draft) survive; it must be fully out of the way. */
+.library-overlay.is-closed,
+.library-overlay[hidden] {
+  display: none;
+}
+
 .library-backdrop {
   position: absolute;
   inset: 0;
@@ -3697,19 +4213,19 @@ input.timer-goal-input:focus {
   animation: library-panel-in var(--dur-slow) var(--ease-out-expo) both;
 }
 
+/* PERF: no `filter: blur()`. The panel is a 34rem x full-height surface at 97%
+   background alpha, so the 6px blur contributed ~3% of the final pixel while
+   forcing ~34 re-rasterizations of a ~544x1080 surface over 560 ms — the most
+   noticeable hitch when opening the library on a weak GPU. The opacity + slide
+   reads identically. */
 @keyframes library-panel-in {
   from {
     opacity: 0;
     transform: translateX(3.5rem);
-    filter: blur(6px);
-  }
-  55% {
-    filter: blur(0);
   }
   to {
     opacity: 1;
     transform: translateX(0);
-    filter: blur(0);
   }
 }
 
@@ -3843,6 +4359,20 @@ input.timer-goal-input:focus {
 
 .dropzone-link-input:focus {
   border-bottom-color: rgba(157, 214, 255, 0.72);
+}
+
+.dropzone-link-input[aria-invalid="true"] {
+  color: #ffb4b4;
+  border-bottom-color: rgba(255, 130, 130, 0.75);
+}
+
+.dropzone-link-error {
+  grid-column: 2;
+  grid-row: 3;
+  margin: 0.15rem 0 0;
+  color: #ffa8a8;
+  font-size: 0.6rem;
+  line-height: 1.3;
 }
 
 .dropzone-hint {
@@ -4102,6 +4632,12 @@ input.timer-goal-input:focus {
   gap: 0.45rem;
   min-height: 0;
   padding: 0.05rem 0.1rem 0.5rem;
+  /* PERF: bounds the scope of each card's `content-visibility` decision and card
+     layout. Safe because `KaTeXTooltip` renders its bubble through a portal on
+     `document.body`, so no tooltip is laid out inside this grid.
+     Deliberately NOT `contain: paint` — that would make the grid a containing
+     block for `position: fixed` descendants. */
+  contain: layout style;
 }
 
 .track-card {
@@ -4109,9 +4645,18 @@ input.timer-goal-input:focus {
   min-width: 0;
   overflow: hidden;
   /* Skip layout/paint for cards scrolled far out of view — large libraries
-     stay smooth without virtualization. */
+     stay smooth without virtualization.
+
+     `contain-intrinsic-size: auto <length>` — the comment here used to claim it
+     was deliberately omitted because the only sensible length guess is wrong
+     for an expanded card. That is exactly what the `auto` keyword solves: it
+     "remembers the last rendered size", so the length is only the
+     never-yet-seen fallback (the collapsed card height). Without ANY
+     `contain-intrinsic-size`, a skipped card has no intrinsic size at all, so
+     the scroll height of the grid depends on which cards happen to be rendered
+     — the scrollbar grows while scrolling and rows pop in at the wrong offset. */
   content-visibility: auto;
-  contain-intrinsic-size: auto 4.4rem;
+  contain-intrinsic-size: auto 3.8rem;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 0.65rem;
   background: rgba(255, 255, 255, 0.045);
@@ -4133,7 +4678,13 @@ input.timer-goal-input:focus {
 /* Cards cascade in with a soft stagger when the library opens. */
 .library-grid .track-card {
   animation: track-card-in var(--dur-slow) var(--ease-out-expo) both;
-  animation-delay: calc(var(--card-index, 0) * 45ms);
+  /* PERF: the unbounded stagger meant card N sat at `opacity: 0` (fill-mode
+     `both`) for N x 45 ms before it even began — 22 s of invisible wait at 500
+     tracks, 90 s at 2000. Combined with `content-visibility` (animations in a
+     skipped subtree do not advance) cards deep in the list were effectively
+     invisible when scrolled to. `min()` caps the cascade so the effect still
+     reads as a stagger but never hides content. */
+  animation-delay: min(calc(var(--card-index, 0) * 45ms), 900ms);
 }
 
 @keyframes track-card-in {
@@ -4748,12 +5299,14 @@ input.timer-goal-input:focus {
   -webkit-app-region: no-drag !important;
 }
 
+/* PERF: flat scrim instead of `backdrop-filter` — see
+   `.timer-settings-backdrop`. The animated backdrop underneath means the filter
+   result can never be cached, so it re-blurs on every frame while the sheet is
+   open. */
 .mobile-menu-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(4, 7, 12, 0.65);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(4, 7, 12, 0.82);
   border: 0;
 }
 
@@ -4769,9 +5322,12 @@ input.timer-goal-input:focus {
   overflow-x: hidden;
   padding: calc(1.2rem + env(safe-area-inset-top)) 1.1rem calc(1.2rem + env(safe-area-inset-bottom));
   border-left: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(14, 18, 28, 0.94);
-  backdrop-filter: blur(24px) saturate(1.4);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  /* PERF: near-opaque flat background instead of `blur(24px) saturate(1.4)`.
+     This panel SCROLLS, so a backdrop-filter on it re-blurs continuously AND
+     again on every scroll step — the worst case in the file. At 98.5% alpha the
+     blur contributes ~2% of the final pixel.
+     `will-change` stays: framer-motion genuinely springs transform + opacity. */
+  background: rgba(14, 18, 28, 0.985);
   box-shadow: -1.2rem 0 3.5rem rgba(0, 0, 0, 0.65), inset 1px 0 0 rgba(255, 255, 255, 0.08);
   color: rgba(255, 255, 255, 0.92);
   overscroll-behavior: contain;
@@ -4994,8 +5550,11 @@ input.timer-goal-input:focus {
   padding: 0.85rem 0.95rem;
   border-radius: 0.9rem;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(0, 0, 0, 0.25);
-  backdrop-filter: blur(12px);
+  /* PERF: no `backdrop-filter`. This sits INSIDE `.mobile-menu-panel`, which is
+     already flat and near-opaque (see that rule), so this blur was sampling an
+     effectively solid backdrop — a second blur pass per section per frame for
+     no visual gain. */
+  background: rgba(0, 0, 0, 0.32);
 }
 
 .mobile-menu-section-heading {
@@ -5048,6 +5607,10 @@ input.timer-goal-input:focus {
     display: none;
   }
 
+  .mode-switch-text {
+    display: none;
+  }
+
   .mobile-menu-trigger {
     display: grid;
     flex: 0 0 auto;
@@ -5084,7 +5647,7 @@ input.timer-goal-input:focus {
     font-size: clamp(4.8rem, 22vw, 7.2rem);
   }
 
-  .timer-goal {
+  .timer-goal-text-btn {
     max-width: calc(100vw - 2rem);
     font-size: 0.82rem;
   }
@@ -5138,7 +5701,7 @@ input.timer-goal-input:focus {
   }
 
   .transport-strip {
-    width: 4.25rem;
+    width: auto;
     min-height: 3.75rem;
     justify-content: center;
     padding: 0.2rem;
@@ -5175,8 +5738,20 @@ input.timer-goal-input:focus {
     font-size: clamp(4.3rem, 21vw, 5.8rem);
   }
 
-  .focus-mini-goals {
-    max-height: min(30dvh, 12rem);
+  /* The base rule sets `overflow: hidden` on this box, and the ≤700px block
+     lifts its `max-height` to `none` while the inner `.mini-goals-list` keeps
+     its own scroll. Re-introducing a max-height here therefore clipped the
+     inner scroller with a parent that cannot scroll — the last subtask rows
+     were permanently unreachable. Cap the inner list instead. */
+  .focus-mini-goals,
+  .focus-mini-goals--desktop {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .focus-mini-goals .mini-goals-list,
+  .focus-mini-goals--desktop .mini-goals-list {
+    max-height: min(26dvh, 10rem);
   }
 }
 
@@ -5189,8 +5764,11 @@ input.timer-goal-input:focus {
     inset 0 0 0 1px rgba(255, 255, 255, 0.06);
   overflow: hidden;
   clip-path: inset(0 round 1.25rem);
-  -webkit-mask-image: -webkit-radial-gradient(white, black);
-  mask-image: radial-gradient(white, black);
+  /* A `mask-image: radial-gradient(white, black)` used to sit here. It was a
+     no-op: the default `mask-mode` is `alpha`, and both white and black are
+     fully opaque, so the mask removed nothing while promoting the whole shell
+     (backdrop layers, overlays, the position:fixed mobile menu) onto a masked
+     compositing layer. `border-radius` + `clip-path` already do the rounding. */
 }
 
 .focus-shell.is-window-pinned .focus-atmosphere,
@@ -5349,10 +5927,10 @@ input.timer-goal-input:focus {
   -webkit-app-region: no-drag !important;
 }
 
+/* PERF: pinned-window variants follow the same flat-scrim rule as their
+   full-size counterparts — see `.timer-settings-backdrop`. */
 .focus-shell.is-window-pinned .mobile-menu-backdrop {
-  background: rgba(4, 6, 12, 0.5);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(4, 6, 12, 0.74);
 }
 
 .focus-shell.is-window-pinned .mobile-menu-panel {
@@ -5361,9 +5939,7 @@ input.timer-goal-input:focus {
   max-height: calc(100% - 0.8rem);
   border-radius: 0.95rem;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(10, 14, 24, 0.96);
-  backdrop-filter: blur(24px) saturate(1.6);
-  -webkit-backdrop-filter: blur(24px) saturate(1.6);
+  background: rgba(10, 14, 24, 0.99);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.12);
   padding: 0.65rem 0.75rem;
   gap: 0.5rem;
@@ -5499,9 +6075,32 @@ input.timer-goal-input:focus {
   width: min(22rem, calc(100vw - 1.25rem));
 }
 
-.focus-shell.is-window-pinned .timer-goal {
+.focus-shell.is-window-pinned .timer-goal-text-btn {
   max-width: calc(100% - 0.5rem);
   font-size: 0.72rem;
+}
+
+.focus-shell.is-window-pinned .timer-goal-inline-wrap,
+.focus-shell.is-window-pinned .timer-goal-inline-form {
+  width: min(20rem, calc(100vw - 1rem));
+  margin: 0.15rem 0;
+}
+
+.focus-shell.is-window-pinned input.timer-goal-input {
+  min-height: 2rem;
+  padding: 0.25rem 0.75rem;
+  font-size: 0.75rem;
+}
+
+.focus-shell.is-window-pinned .timer-goal-inline-form textarea.timer-goal-input {
+  font-size: 0.86rem;
+}
+
+.focus-shell.is-window-pinned .timer-goal-required-badge {
+  font-size: 0.7rem;
+  padding: 0.15rem 0.5rem;
+  margin-top: 0.15rem;
+  gap: 0.3rem;
 }
 
 .focus-shell.is-window-pinned .focus-mini-goals {
@@ -5594,7 +6193,7 @@ input.timer-goal-input:focus {
   font-size: 0.68rem;
 }
 
-.focus-shell.is-window-pinned .timer-goal {
+.focus-shell.is-window-pinned .timer-goal-text-btn {
   display: block;
   max-width: calc(100% - 1.25rem);
   overflow: visible;
@@ -5692,153 +6291,6 @@ input.timer-goal-input:focus {
   color: rgba(255, 255, 255, 0.85);
 }
 
-.hotkeys-modal-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 999;
-  display: grid;
-  place-items: center;
-  padding: 1.5rem;
-  background: rgba(8, 11, 20, 0.65);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-}
-
-.hotkeys-modal-card {
-  width: min(32rem, calc(100vw - 2.5rem));
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 1.25rem;
-  background: linear-gradient(
-    145deg,
-    rgba(22, 28, 44, 0.88),
-    rgba(12, 16, 28, 0.94)
-  );
-  box-shadow:
-    0 24px 60px -12px rgba(0, 0, 0, 0.7),
-    0 0 0 1px rgba(255, 255, 255, 0.05),
-    inset 0 1px 0 rgba(255, 255, 255, 0.15);
-  padding: 1.5rem;
-  color: #fff;
-}
-
-.hotkeys-modal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 1.25rem;
-}
-
-.hotkeys-modal-title {
-  display: flex;
-  align-items: center;
-  gap: 0.65rem;
-}
-
-.hotkeys-modal-icon-wrap {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.2rem;
-  height: 2.2rem;
-  border-radius: 0.65rem;
-  background: rgba(167, 139, 250, 0.15);
-  color: #c4b5fd;
-  border: 1px solid rgba(167, 139, 250, 0.25);
-}
-
-.hotkeys-modal-title h3 {
-  margin: 0;
-  font-size: 1.15rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: #f3f4f6;
-}
-
-.hotkeys-modal-close {
-  display: grid;
-  place-items: center;
-  width: 2rem;
-  height: 2rem;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.06);
-  color: rgba(255, 255, 255, 0.7);
-  font-size: 0.9rem;
-  cursor: pointer;
-  transition: all 180ms ease;
-}
-
-.hotkeys-modal-close:hover {
-  background: rgba(255, 255, 255, 0.15);
-  color: #fff;
-  transform: rotate(90deg);
-}
-
-.hotkeys-modal-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 0.5rem;
-  margin-bottom: 1.25rem;
-}
-
-.hotkeys-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.65rem 0.85rem;
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 0.75rem;
-  background: rgba(255, 255, 255, 0.03);
-  transition: background 180ms ease;
-}
-
-.hotkeys-item:hover {
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.hotkeys-desc {
-  font-size: 0.88rem;
-  color: rgba(255, 255, 255, 0.85);
-  font-weight: 450;
-}
-
-.kbd-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 1.75rem;
-  height: 1.65rem;
-  padding: 0 0.5rem;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-bottom: 2px solid rgba(255, 255, 255, 0.35);
-  border-radius: 0.4rem;
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
-  font-family: inherit;
-  font-size: 0.78rem;
-  font-weight: 600;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
-}
-
-.kbd-badge.inline-kbd {
-  min-width: unset;
-  height: 1.35rem;
-  padding: 0 0.35rem;
-  font-size: 0.72rem;
-}
-
-.hotkeys-modal-footer {
-  text-align: center;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  padding-top: 0.85rem;
-}
-
-.hotkeys-modal-footer p {
-  margin: 0;
-  font-size: 0.78rem;
-  color: rgba(255, 255, 255, 0.45);
-}
-
 /* ==========================================================================
    PROFILE & FOCUS ANALYTICS POPOVER
    ========================================================================== */
@@ -5859,11 +6311,12 @@ input.timer-goal-input:focus {
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 1.25rem;
   
-  /* Clean Dark Glassmorphism */
-  background: rgba(14, 18, 28, 0.92);
-  backdrop-filter: blur(24px) saturate(1.4);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
-  
+  /* Clean Dark Glassmorphism.
+     PERF: flat near-opaque background instead of `blur(24px) saturate(1.4)` —
+     this popover scrolls, so the filter would re-blur on every scroll step over
+     an infinitely animating backdrop. See `.mobile-menu-panel`. */
+  background: rgba(14, 18, 28, 0.985);
+
   /* Neutral glass drop shadow */
   box-shadow:
     0 24px 55px rgba(0, 0, 0, 0.65),
@@ -6177,8 +6630,10 @@ input.timer-goal-input:focus {
   padding: 0.75rem 0.85rem;
   border-radius: 0.85rem;
   border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(0, 0, 0, 0.3);
-  backdrop-filter: blur(12px);
+  /* PERF: no `backdrop-filter` — this textarea is a scroll container nested
+     inside the scrolling hub, so a blur here re-blurred on every scroll step of
+     two nested scrollers. */
+  background: rgba(0, 0, 0, 0.42);
   color: rgba(255, 255, 255, 0.92);
   font-family: inherit;
   font-size: 0.8rem;
@@ -6279,114 +6734,176 @@ input.timer-goal-input:focus {
   margin-top: 0.25rem;
 }
 
-.gemini-api-key-section.is-compact {
-  padding: 0.65rem 0.8rem;
+/* Minimal variant: the work goal is the priority, so the key section is
+   reduced to a single line of pictograms. */
+.gemini-api-key-section.is-minimal {
   gap: 0.4rem;
+  padding: 0.3rem 0.4rem;
+  background: transparent;
+  border-color: transparent;
+  border-radius: 0.55rem;
+  margin-top: 0.1rem;
+  transition: background 180ms ease, border-color 180ms ease;
 }
 
-.gemini-api-key-header {
+.gemini-api-key-section.is-minimal:hover {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: rgba(255, 255, 255, 0.07);
+}
+
+.gemini-api-key-section.is-minimal.is-compact {
+  padding: 0.2rem 0.3rem;
+}
+
+.gemini-mini-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
+  gap: 0.3rem;
+  min-height: 1.35rem;
+}
+
+.gemini-mini-spacer {
+  flex: 1;
+}
+
+.gemini-mini-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.35rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 0.66rem;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease;
+}
+
+.gemini-mini-toggle:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.gemini-mini-icon {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.gemini-mini-dot {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.25);
+  box-shadow: 0 0 0 1.5px rgba(12, 16, 26, 0.9);
+  transition: background 180ms ease, box-shadow 180ms ease;
+}
+
+.gemini-api-key-section.is-active .gemini-mini-dot {
+  background: #7ee6a2;
+  box-shadow: 0 0 6px rgba(126, 230, 162, 0.75);
+}
+
+.gemini-api-key-section.is-missing .gemini-mini-dot {
+  background: #ffb45c;
+  box-shadow: 0 0 6px rgba(255, 180, 92, 0.6);
+}
+
+.gemini-mini-status {
+  white-space: nowrap;
+  letter-spacing: 0.01em;
+}
+
+.gemini-api-key-section.is-active .gemini-mini-status {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.gemini-api-key-section.is-missing .gemini-mini-status {
+  color: rgba(255, 200, 140, 0.85);
+}
+
+.gemini-mini-chevron {
+  color: rgba(255, 255, 255, 0.35);
+  transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.gemini-mini-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.gemini-mini-editor {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
   flex-wrap: wrap;
 }
 
-.gemini-api-key-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-}
-
-.gemini-api-key-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  font-size: 0.68rem;
-  font-weight: 650;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: rgba(255, 255, 255, 0.8);
-}
-
-.gemini-status-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  font-size: 0.64rem;
-  font-weight: 600;
-  padding: 0.15rem 0.5rem;
-  border-radius: 9999px;
-  line-height: 1.2;
-}
-
-.gemini-status-badge.is-active {
-  background: rgba(52, 211, 153, 0.14);
-  color: #34d399;
-  border: 1px solid rgba(52, 211, 153, 0.3);
-}
-
-.gemini-status-badge.is-missing {
-  background: rgba(255, 255, 255, 0.05);
-  color: rgba(255, 255, 255, 0.45);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-}
-
-.gemini-status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  display: inline-block;
-}
-
-.gemini-status-badge.is-active .gemini-status-dot {
-  background: #34d399;
-  box-shadow: 0 0 6px rgba(52, 211, 153, 0.6);
-}
-
-.gemini-status-badge.is-missing .gemini-status-dot {
-  background: rgba(255, 255, 255, 0.35);
-}
-
-.gemini-ai-studio-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  font-size: 0.68rem;
-  color: rgba(166, 216, 255, 0.85);
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  padding: 0.2rem 0.4rem;
-  border-radius: 0.4rem;
-  transition: color 150ms ease, opacity 150ms ease;
-}
-
-.gemini-ai-studio-link:hover {
-  color: #a6d8ff;
-  text-decoration: underline;
-}
-
-.gemini-api-key-desc {
-  font-size: 0.72rem;
-  color: rgba(255, 255, 255, 0.45);
-  line-height: 1.4;
-  margin: 0;
-}
-
-.gemini-api-key-input-row {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  width: 100%;
-}
-
-.gemini-api-key-input-wrap {
+.gemini-mini-input-wrap {
   position: relative;
   display: flex;
   align-items: center;
   flex: 1;
   min-width: 0;
+}
+
+.gemini-mini-input-wrap .gemini-api-key-input {
+  padding-right: 1.9rem;
+}
+
+.gemini-mini-icon-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 0.4rem;
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.5);
+  cursor: pointer;
+  transition:
+    background 160ms ease,
+    color 160ms ease,
+    border-color 160ms ease;
+}
+
+.gemini-mini-icon-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.gemini-mini-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.gemini-mini-icon-btn.is-save {
+  border-color: rgba(126, 230, 162, 0.25);
+  color: rgba(126, 230, 162, 0.85);
+}
+
+.gemini-mini-icon-btn.is-save.is-saved {
+  background: rgba(126, 230, 162, 0.18);
+  border-color: rgba(126, 230, 162, 0.6);
+  color: #a7f3c8;
+}
+
+.gemini-mini-icon-btn.is-delete:hover {
+  background: rgba(255, 90, 90, 0.16);
+  border-color: rgba(255, 120, 120, 0.4);
+  color: #ff9da8;
+}
+
+.gemini-mini-icon-btn:focus-visible,
+.gemini-mini-toggle:focus-visible {
+  outline: 2px solid rgba(166, 216, 255, 0.85);
+  outline-offset: 2px;
 }
 
 .gemini-api-key-input {
@@ -6430,98 +6947,26 @@ input.timer-goal-input:focus {
   color: rgba(255, 255, 255, 0.88);
 }
 
-.gemini-api-key-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-  flex-shrink: 0;
-}
-
-.gemini-api-key-save-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  padding: 0.5rem 0.85rem;
-  border-radius: 0.6rem;
-  border: 1px solid rgba(166, 216, 255, 0.3);
-  background: rgba(166, 216, 255, 0.12);
-  color: rgba(220, 242, 255, 0.95);
-  font-size: 0.75rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 160ms ease;
-}
-
-.gemini-api-key-save-btn:hover:not(:disabled) {
-  background: rgba(166, 216, 255, 0.22);
-  border-color: rgba(166, 216, 255, 0.5);
-  transform: translateY(-1px);
-}
-
-.gemini-api-key-save-btn:active:not(:disabled) {
-  transform: translateY(0) scale(0.98);
-}
-
-.gemini-api-key-save-btn.is-saved {
-  background: rgba(52, 211, 153, 0.16);
-  border-color: rgba(52, 211, 153, 0.4);
-  color: #34d399;
-}
-
-.gemini-api-key-save-btn:disabled {
-  opacity: 0.38;
-  cursor: not-allowed;
-}
-
-.gemini-api-key-delete-btn {
-  display: inline-grid;
-  place-items: center;
-  min-width: 2rem;
-  height: 2rem;
-  padding: 0 0.5rem;
-  border-radius: 0.6rem;
-  border: 1px solid rgba(239, 68, 68, 0.25);
-  background: rgba(239, 68, 68, 0.08);
-  color: rgba(252, 165, 165, 0.8);
-  font-size: 0.7rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 160ms ease;
-}
-
-.gemini-api-key-delete-btn:hover {
-  background: rgba(239, 68, 68, 0.2);
-  border-color: rgba(239, 68, 68, 0.45);
-  color: #fca5a5;
-}
-
-.gemini-api-key-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.gemini-api-key-privacy {
-  font-size: 0.64rem;
-  color: rgba(255, 255, 255, 0.36);
-}
-
-/* KEYBOARD SHORTCUTS MODAL */
+/* KEYBOARD SHORTCUTS MODAL
+   300, not 100: this modal can be summoned while the Timer Settings dialog
+   (110) or the mobile menu (200) is open, and at 100 it painted behind them. */
 .shortcuts-modal-overlay {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 300;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 1.5rem;
 }
 
+/* PERF: flat scrim — see `.timer-settings-backdrop`. This backdrop covers the
+   whole window, so its blur was recomputed every frame for as long as the
+   dialog was open. */
 .shortcuts-modal-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(4, 6, 12, 0.72);
-  backdrop-filter: blur(12px);
+  background: rgba(4, 6, 12, 0.86);
   border: none;
   cursor: pointer;
 }
@@ -6531,8 +6976,10 @@ input.timer-goal-input:focus {
   width: min(34rem, 92vw);
   max-height: 85vh;
   overflow-y: auto;
-  background: rgba(14, 20, 32, 0.88);
-  backdrop-filter: blur(24px) saturate(180%);
+  /* PERF: flat near-opaque background instead of `blur(24px) saturate(180%)`.
+     This panel scrolls, so a backdrop-filter re-blurs continuously and again on
+     every scroll step. */
+  background: rgba(14, 20, 32, 0.97);
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 24px 48px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.05);
   border-radius: 1.25rem;
@@ -6774,14 +7221,12 @@ input.timer-goal-input:focus {
   font-weight: 700;
 }
 
-/* BREAK MODE SUBTASK STYLING */
-.is-break-phase-input {
-  color: #34d399 !important;
-  text-shadow: 0 0 12px rgba(52, 211, 153, 0.4);
-  background: rgba(16, 185, 129, 0.08) !important;
-  border-color: rgba(52, 211, 153, 0.25) !important;
-}
-
+/* BREAK MODE SUBTASK STYLING
+   Removed: `.is-break-phase-input`, a green "you are editing a break subtask"
+   tint. Nothing ever applied that class — the break phase marks
+   `.mini-goals-wrapper` with `is-break-phase` instead, which is styled below —
+   so the four `!important` declarations could never take effect and were a
+   trap: anyone tuning them would see no change. */
 .mini-goals-wrapper.is-break-phase {
   background: rgba(16, 185, 129, 0.05);
   border-radius: 0.85rem;
@@ -6989,17 +7434,17 @@ input.timer-goal-input:focus {
   flex-shrink: 0;
 }
 
-/* Mode Switcher (Focus / Energizing) in Hub Header */
+/* Mode Switcher (Focus / Energizing) in Hub Header.
+   PERF: no backdrop-filter — the hub sits over the never-idle animated backdrop
+   (see `.timer-settings-backdrop`). */
 .hub-mode-switch {
   display: inline-flex;
   align-items: center;
   gap: 0.2rem;
   padding: 0.18rem;
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.07);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 999px;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
 }
 
 .hub-mode-btn {
@@ -7220,9 +7665,8 @@ input.timer-goal-input:focus {
   transform: translateX(-50%);
   border: 1px solid rgba(255, 193, 130, 0.4);
   border-radius: 999px;
-  background: rgba(28, 20, 10, 0.92);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  /* PERF: no backdrop-filter — see `.timer-settings-backdrop`. */
+  background: rgba(28, 20, 10, 0.97);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
   color: #ffd9a8;
   font-size: 0.72rem;
@@ -7330,9 +7774,7 @@ input.timer-goal-input:focus {
   padding: 0.7rem !important;
   gap: 0.55rem !important;
   border-radius: 0.85rem !important;
-  background: rgba(10, 14, 24, 0.97) !important;
-  backdrop-filter: blur(24px) saturate(1.6) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(1.6) !important;
+  background: rgba(10, 14, 24, 0.99) !important;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
   overflow-y: auto !important;
   -webkit-app-region: no-drag !important;
@@ -7409,12 +7851,13 @@ input.timer-goal-input:focus {
   -webkit-app-region: no-drag !important;
 }
 
+/* PERF: flat scrims throughout the pinned variants — see
+   `.timer-settings-backdrop`. In the mini window these are proportionally the
+   most expensive overlays, because the backdrop is the ENTIRE window. */
 .focus-shell.is-window-pinned .timer-settings-backdrop {
   position: absolute !important;
   inset: 0 !important;
-  background: rgba(4, 6, 12, 0.6) !important;
-  backdrop-filter: blur(10px) !important;
-  -webkit-backdrop-filter: blur(10px) !important;
+  background: rgba(4, 6, 12, 0.76) !important;
   -webkit-app-region: no-drag !important;
 }
 
@@ -7427,11 +7870,14 @@ input.timer-goal-input:focus {
   border-radius: 0.85rem !important;
   padding: 0.65rem 0.75rem !important;
   gap: 0.55rem !important;
-  background: rgba(10, 14, 24, 0.97) !important;
-  backdrop-filter: blur(24px) saturate(1.6) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(1.6) !important;
+  background: rgba(10, 14, 24, 0.99) !important;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
-  overflow-y: auto !important;
+  /* NOT a scroll container. This used to be `overflow-y: auto`, which made the
+     card scroll while `.timer-settings-body` kept its own `overflow: auto;
+     max-height: 100%` — two stacked scrollbars inside a 360x420 window, and
+     the outer one stole wheel events from the inner. The desktop pattern
+     (card clips, body scrolls) is what actually works at this size. */
+  overflow: hidden !important;
   -webkit-app-region: no-drag !important;
 }
 
@@ -7470,21 +7916,20 @@ input.timer-goal-input:focus {
   position: fixed !important;
   inset: 0 !important;
   z-index: 150 !important;
-  background: rgba(4, 6, 12, 0.6) !important;
-  backdrop-filter: blur(10px) !important;
-  -webkit-backdrop-filter: blur(10px) !important;
+  background: rgba(4, 6, 12, 0.76) !important;
   -webkit-app-region: no-drag !important;
 }
 
+/* NOTE: `.library-drawer` is never rendered — `HubPanel` uses
+   `library-panel library-manager hub-panel`. These rules (including the
+   backdrop-filter that used to be here) were inert. */
 .focus-shell.is-window-pinned .library-drawer {
   width: 100% !important;
   height: 100% !important;
   padding: 0.65rem 0.75rem !important;
   gap: 0.55rem !important;
   border-radius: 0 !important;
-  background: rgba(10, 14, 24, 0.97) !important;
-  backdrop-filter: blur(24px) saturate(1.6) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(1.6) !important;
+  background: rgba(10, 14, 24, 0.99) !important;
   -webkit-app-region: no-drag !important;
 }
 
@@ -7828,22 +8273,22 @@ input.timer-goal-input:focus {
   color: inherit;
 }
 
-/* PLAYLIST TRACKS MODAL */
+/* PLAYLIST TRACKS MODAL — same layering reason as .shortcuts-modal-overlay. */
 .playlist-modal-overlay {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 300;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 1.5rem;
 }
 
+/* PERF: flat scrim — see `.shortcuts-modal-backdrop`. */
 .playlist-modal-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(4, 6, 12, 0.74);
-  backdrop-filter: blur(12px);
+  background: rgba(4, 6, 12, 0.88);
   border: none;
   cursor: pointer;
 }
@@ -7854,8 +8299,9 @@ input.timer-goal-input:focus {
   max-height: 82vh;
   display: flex;
   flex-direction: column;
-  background: rgba(14, 20, 32, 0.92);
-  backdrop-filter: blur(24px) saturate(180%);
+  /* PERF: flat near-opaque background instead of `blur(24px) saturate(180%)` —
+     see `.shortcuts-modal-panel`. */
+  background: rgba(14, 20, 32, 0.98);
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 24px 48px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.05);
   border-radius: 1.25rem;

@@ -137,8 +137,32 @@ const ENERGETIC_CATEGORIES = new Set([
   "ENERGETIC",
 ]);
 
+// Distinctive artist names — safe to match anywhere in the string.
 const ENERGETIC_ARTISTS_REGEX =
-  /\b(zdechly\s*osa|zdechlyosa|limp\s*bizkit|limpbizkit|miekki\s*biszkopt|fred\s*durst|slipknot|rammstein|linkin\s*park|korn|system\s*of\s*a\s*down|soad|deftones|papa\s*roach|rage\s*against\s*the\s*machine|ratm|disturbed|marilyn\s*manson|avenged\s*sevenfold|a7x|bring\s*me\s*the\s*horizon|bmth|architects|nirvana|metallica|iron\s*maiden|ac\s*\/?\s*dc|green\s*day|blink\s*182|the\s*offspring|sum\s*41|prodigy|the\s*prodigy|pendulum|chase\s*(and|&)\s*status|skrillex|kordhell|dxrk|dvrst|interworld|playaphonk|kaito\s*shoma|memphis\s*cult|ghostemane|scarlxrd|suicideboys|pouya|bones|slon|wsrh|szpaku|oki|otsochodzi|young\s*multi|malik\s*montana|zabson|bedoes|white\s*2115|mata|kizo|pro8l3m|peja|slums\s*attack|hemp\s*gru|wwo|sokol|paluch|kali|keke|reto|guzior|kukon|gibbs|ronnie\s*ferrari|nocny\s*kochanek|hunter|behemoth|vader|decapitated|tsa|kat|illusion|sweet\s*noise|acid\s*drinkers|luxtorpeda|pidzama\s*porno|dezerter|ksu|farben\s*lehre|proletaryat|armia|siekiera|sedes|defekt\s*muzgo)\b/i;
+  /\b(zdechly\s*osa|zdechlyosa|limp\s*bizkit|limpbizkit|miekki\s*biszkopt|fred\s*durst|slipknot|rammstein|linkin\s*park|korn|system\s*of\s*a\s*down|soad|deftones|papa\s*roach|rage\s*against\s*the\s*machine|ratm|disturbed|marilyn\s*manson|avenged\s*sevenfold|a7x|bring\s*me\s*the\s*horizon|bmth|architects|nirvana|metallica|iron\s*maiden|ac\s*\/?\s*dc|green\s*day|blink\s*182|the\s*offspring|sum\s*41|prodigy|the\s*prodigy|pendulum|chase\s*(and|&)\s*status|skrillex|kordhell|dxrk|dvrst|interworld|playaphonk|kaito\s*shoma|memphis\s*cult|ghostemane|scarlxrd|suicideboys|pouya|young\s*multi|malik\s*montana|zabson|bedoes|white\s*2115|pro8l3m|slums\s*attack|wwo|nocny\s*kochanek|behemoth|decapitated|dezerter|ksu|farben\s*lehre|proletaryat|armia|siekiera|defekt\s*muzgo|otsochodzi)\b/i;
+
+/**
+ * Ambiguous single words that are real artist names but also ordinary
+ * vocabulary. Matching them anywhere misfiled everyday tracks ("Bones",
+ * "Hunter", "Kat", "Kali", "Vader") as Energetic — and because `isChillTrack`
+ * bails out as soon as a track looks energetic, those tracks were then also
+ * pushed OUT of the Chill profile. So these only count in the leading artist
+ * position, i.e. before an "Artist - Title" separator.
+ * `normalizeMusicSearchText` deliberately preserves hyphens, so " - " survives.
+ */
+const ENERGETIC_ARTIST_POSITION_REGEX =
+  /\b(bones|slon|oki|mata|kizo|peja|sokol|paluch|kali|keke|reto|gibbs|hunter|vader|tsa|kat|sedes|wsrh|szpaku|guzior|kukon|ronnie\s*ferrari|illusion|sweet\s*noise|hemp\s*gru|acid\s*drinkers|luxtorpeda|pidzama\s*porno)\b/i;
+
+/**
+ * Text before the first "Artist - Title" separator, or `null` when there is no
+ * separator. Without a separator there is no evidence that the leading word is
+ * the artist rather than part of the title, so position-only artists must not
+ * match.
+ */
+function leadingArtistSegment(normalized: string): string | null {
+  const separator = normalized.indexOf(" - ");
+  return separator === -1 ? null : normalized.slice(0, separator);
+}
 
 const ENERGETIC_KEYWORDS_REGEX =
   /\b(phonk|rave|drift|hardstyle|gym|workout|bass|trap|metal|rock|hyperpop|nightcore|dnb|drum\s*and\s*bass|drum\s*bass|dubstep|electro|electronic\s*rock|energetic|energy|intense|pump|punk|nu\s*metal|numetal|rapcore|hardcore|post\s*hardcore|deathcore|metalcore|heavy\s*metal|thrash|grunge|screamo|drill|bassboost|bass\s*boost|speedup|speed\s*up|techno|gabber|breakcore|jumpstyle|edm|industrial|aggressive|rage|hype|banger|party|club|power|fast|dynamic|upbeat|moshpit|pogo|rap|hip\s*hop|hiphop|distort)\b/i;
@@ -159,13 +183,35 @@ const CHILL_KEYWORDS_REGEX =
 const CHILL_ARTISTS_REGEX =
   /\b(purrple\s*cat|idealism|jinsang|kupla|l\s*indecis|lindecis|aso|aviino|devin\s*kroes|potsu|mondo\s*loops|swum|sworn|psalm\s*trees|no\s*spirit|ward\s*wills|fantompower|mama\s*aiuto|evil\s*needle|lloom|dryhope|felty|hanz)\b/i;
 
-export function isPhonkTrack(track: Track): boolean {
+/**
+ * The normalized haystack a classifier matches against.
+ *
+ * `buildDefaultProfileMapping` calls all three classifiers for every track, and
+ * they call each other (`isChill` -> `isEnergetic` -> `isPhonk`). Without
+ * memoization each layer re-ran `normalizeMusicSearchText` and the ~1.5 KB
+ * alternation regexes on the same string, so a 2000-track library re-scanned
+ * every title several times per `refresh()` — synchronously, on the main thread.
+ *
+ * Pass the shared result to all three to normalize once per track.
+ */
+function trackSearchText(track: Track): string {
+  return normalizeMusicSearchText(
+    `${track.title} ${track.filename} ${track.author ?? ""}`,
+  );
+}
+
+/**
+ * @param precomputedSearchText Result of {@link trackSearchText}, to avoid
+ * re-normalizing when several classifiers run over the same track.
+ */
+export function isPhonkTrack(
+  track: Track,
+  precomputedSearchText?: string,
+): boolean {
   if (PHONK_IDS_SET.has(track.id)) return true;
   const category = (track.category ?? "").toUpperCase();
   if (category === "PHONK") return true;
-  const normalized = normalizeMusicSearchText(
-    `${track.title} ${track.filename} ${track.author ?? ""}`,
-  );
+  const normalized = precomputedSearchText ?? trackSearchText(track);
   return (
     normalized.includes("phonk") ||
     /\b(kordhell|dxrk|dvrst|interworld|playaphonk|kaito\s*shoma|memphis\s*cult)\b/i.test(
@@ -174,29 +220,33 @@ export function isPhonkTrack(track: Track): boolean {
   );
 }
 
-export function isEnergeticTrack(track: Track): boolean {
-  if (isPhonkTrack(track)) return true;
+export function isEnergeticTrack(
+  track: Track,
+  precomputedSearchText?: string,
+): boolean {
+  const normalized = precomputedSearchText ?? trackSearchText(track);
+  if (isPhonkTrack(track, normalized)) return true;
   const category = (track.category ?? "").toUpperCase();
   if (ENERGETIC_CATEGORIES.has(category)) return true;
-  const normalized = normalizeMusicSearchText(
-    `${track.title} ${track.filename} ${track.author ?? ""}`,
-  );
   if (ENERGETIC_ARTISTS_REGEX.test(normalized)) return true;
+  const artist = leadingArtistSegment(normalized);
+  if (artist && ENERGETIC_ARTIST_POSITION_REGEX.test(artist)) return true;
   if (ENERGETIC_KEYWORDS_REGEX.test(normalized)) return true;
   return false;
 }
 
-export function isChillTrack(track: Track): boolean {
+export function isChillTrack(
+  track: Track,
+  precomputedSearchText?: string,
+): boolean {
   if (LOFI_IDS_SET.has(track.id)) return true;
+  const normalized = precomputedSearchText ?? trackSearchText(track);
   // If it's energetic or phonk, it can NEVER be chill!
-  if (isEnergeticTrack(track)) return false;
+  if (isEnergeticTrack(track, normalized)) return false;
 
   const category = (track.category ?? "").toUpperCase();
   if (CHILL_CATEGORIES.has(category)) return true;
 
-  const normalized = normalizeMusicSearchText(
-    `${track.title} ${track.filename} ${track.author ?? ""}`,
-  );
   if (CHILL_ARTISTS_REGEX.test(normalized)) return true;
   if (CHILL_KEYWORDS_REGEX.test(normalized)) return true;
 

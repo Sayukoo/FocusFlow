@@ -21,9 +21,11 @@ import {
 } from "../../lib/gemini";
 import {
   createMiniGoals,
+  MIN_GOAL_LENGTH,
   normalizeGoal,
   normalizeTimerSettings,
 } from "../../lib/timer";
+import { shouldIgnoreEscape } from "../../lib/dom";
 import type { MiniGoal } from "../../types";
 import { Icon } from "../ui/Icon";
 import { KaTeXTooltip } from "../ui/KaTeXTooltip";
@@ -66,6 +68,7 @@ export const TimerSettings = memo(function TimerSettings({
   const settings = draftSettings;
   const [customAmount, setCustomAmount] = useState("");
   const [customUnit, setCustomUnit] = useState<TimerUnit>("min");
+  const [customError, setCustomError] = useState("");
   const [goalDraft, setGoalDraft] = useState(activeSettings.goal);
   const [goalError, setGoalError] = useState("");
   const [miniGoals, setMiniGoals] = useState<MiniGoal[]>([]);
@@ -99,8 +102,24 @@ export const TimerSettings = memo(function TimerSettings({
     setCustomAmount(String(unit === "hr" ? minutes / 60 : minutes));
   }, [open, settings.kind, settings.durationMinutes]);
 
+  // Only (re)seed the draft when the dialog actually OPENS. Keying this on the
+  // `activeSettings` object identity re-ran it on every parent render — e.g.
+  // when a session completes/reset behind the overlay — silently replacing
+  // everything the user had typed since opening the dialog.
+  const wasOpenRef = useRef(false);
+  /** True only while the user has explicitly clicked the "Nieskończony" tab
+   *  during this dialog session. See `handleApply`. */
+  const explicitInfiniteRef = useRef(false);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      explicitInfiniteRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+    explicitInfiniteRef.current = false;
+
     if (activeSettings.kind === "infinite" && initialFocus === "goal") {
       setDraftSettings({
         ...activeSettings,
@@ -118,7 +137,10 @@ export const TimerSettings = memo(function TimerSettings({
     setMiniGoalsError("");
     setClarificationQuestion("");
     setClarificationAnswer("");
-  }, [open, activeSettings, initialFocus]);
+    // `activeSettings` / `initialFocus` intentionally omitted: the dialog is
+    // re-seeded on open only, never while the user is typing in it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   useEffect(
     () => () => {
@@ -130,7 +152,9 @@ export const TimerSettings = memo(function TimerSettings({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      // A focused input/textarea claims Escape to cancel its own edit; closing
+      // the dialog then would discard every other unsaved change.
+      if (event.key === "Escape" && !shouldIgnoreEscape(event)) onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -171,6 +195,10 @@ export const TimerSettings = memo(function TimerSettings({
 
   const handleModalKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.key === "Escape") {
+      // A focused field may have already claimed the Escape to cancel its own
+      // edit (subtask text, Gemini key). Respect that instead of closing the
+      // dialog and discarding every unsaved change.
+      if (event.defaultPrevented) return;
       event.preventDefault();
       event.stopPropagation();
       handleClose();
@@ -203,8 +231,8 @@ export const TimerSettings = memo(function TimerSettings({
 
   const requireGoal = (): string | null => {
     const goal = normalizeGoal(goalDraft);
-    if (!goal) {
-      setGoalError("Enter a goal before choosing a finite timer.");
+    if (goal.length < MIN_GOAL_LENGTH) {
+      setGoalError(`Wpisz cel — minimum ${MIN_GOAL_LENGTH} znaków.`);
       window.setTimeout(() => goalInputRef.current?.focus(), 0);
       return null;
     }
@@ -343,7 +371,7 @@ export const TimerSettings = memo(function TimerSettings({
 
   const handleApply = () => {
     let effectiveSettings = settings;
-    if (settings.kind === "infinite" && goalDraft.trim()) {
+    if (settings.kind === "infinite" && !explicitInfiniteRef.current && goalDraft.trim()) {
       effectiveSettings = {
         ...settings,
         kind: "intervals",
@@ -352,32 +380,47 @@ export const TimerSettings = memo(function TimerSettings({
         breakDurationMinutes: 5,
       };
     }
-    const goal = effectiveSettings.kind === "infinite" ? "" : requireGoal();
+    // A goal typed in infinite mode is promoted to a finite session above, so
+    // the only "no goal" case left is a genuinely empty draft. Keep the stored
+    // goal/mini-goals in that case instead of wiping the user's work.
+    const goal =
+      effectiveSettings.kind === "infinite"
+        ? normalizeGoal(goalDraft) || settings.goal
+        : requireGoal();
     if (effectiveSettings.kind !== "infinite" && !goal) return;
     const next = normalizeTimerSettings({
       ...effectiveSettings,
       goal,
-      miniGoals: effectiveSettings.kind === "infinite" ? [] : miniGoals,
+      miniGoals:
+        effectiveSettings.kind === "infinite" && !goalDraft.trim()
+          ? miniGoals.length > 0
+            ? miniGoals
+            : settings.miniGoals
+          : miniGoals,
     });
     onChange(next);
     onClose();
   };
 
   const chooseKind = (kind: TimerKind) => {
+    // `handleApply` promotes a goal-bearing infinite draft to a 25/5 session,
+    // which is right when the user merely typed a goal and hit Apply — but
+    // wrong when they explicitly picked "Nieskończony". Record that choice
+    // explicitly instead of inferring intent from the goal field's content.
+    explicitInfiniteRef.current = kind === "infinite";
     if (kind === "infinite") {
+      // Non-destructive: switching the timer mode must never throw away the
+      // user's work goal or subtasks. They stay in the draft so switching
+      // back to Interwały/Minutnik restores the exact previous session.
       cancelMiniGoals();
-      setMiniGoals([]);
       setMiniGoalsError("");
       setClarificationQuestion("");
       setClarificationAnswer("");
-      setGoalDraft("");
       setGoalError("");
       setDraftSettings({
         ...settings,
         kind,
         durationMinutes: null,
-        goal: "",
-        miniGoals: [],
       });
       return;
     }
@@ -441,13 +484,23 @@ export const TimerSettings = memo(function TimerSettings({
 
   const applyCustom = () => {
     if (settings.kind !== "timer") return;
-    const amount = Number(customAmount);
-    if (!Number.isFinite(amount) || amount <= 0) return;
-
+    // parseFloat, not Number: a native number input can hand us values like
+    // "12abc" (Number → NaN) or "" (Number → 0).
+    const amount = Number.parseFloat(customAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setCustomError("Podaj poprawną liczbę minut lub godzin.");
+      return;
+    }
+    const minutes = customUnit === "hr" ? amount * 60 : amount;
+    if (minutes < 1 || minutes > 24 * 60) {
+      setCustomError("Czas sesji musi mieścić się w zakresie 1 min – 24 godz.");
+      return;
+    }
+    setCustomError("");
     commitFiniteSettings({
       ...settings,
       kind: "timer",
-      durationMinutes: customUnit === "hr" ? amount * 60 : amount,
+      durationMinutes: Math.round(minutes),
     });
   };
 
@@ -589,9 +642,15 @@ export const TimerSettings = memo(function TimerSettings({
                     customAmount={customAmount}
                     customUnit={customUnit}
                     shouldReduceMotion={shouldReduceMotion}
-                    onCustomAmountChange={setCustomAmount}
+                    onCustomAmountChange={(value) => {
+                      setCustomAmount(value);
+                      if (customError) setCustomError("");
+                    }}
                     onCustomUnitChange={setCustomUnit}
-                    onChoosePreset={choosePreset}
+                    onChoosePreset={(minutes) => {
+                      setCustomError("");
+                      choosePreset(minutes);
+                    }}
                     onChooseIntervalPreset={chooseIntervalPreset}
                     onApplyCustom={applyCustom}
                   />

@@ -220,6 +220,9 @@ Master entry point: **`src/styles.css`** — single vanilla CSS file (~7000 line
 ## 8. Window pin mode
 
 - **What it does:** shrinks window to 360×420 px, pins top-right, always-on-top, removes title bar
+- **Startup:** pin mode is the DEFAULT in the desktop shell — `restoreWindowPin()` shrinks the window and flies it to the top-right corner on **every** launch, with no user action. `App.tsx` seeds `windowPinned` from `isWindowPinAvailable()` so the first frame already renders the pinned layout. Outside Tauri (browser / `npm run dev`) nothing is ever pinned.
+- **Unpinning:** the pin button, `Escape` or the mobile menu unpins for the current session only; the next launch parks the window in the corner again.
+- **Corner maths:** `pinnedWindowPosition(workArea, miniSize, margin)` in `src/lib/window.ts` is the single source of truth. It MUST be fed the mini window's *known* physical size (`MINI_WINDOW_* × scaleFactor`) — never `outerSize()` read right after `setSize()`, which still reports the pre-resize window on Windows and parks the mini window mid-screen.
 - **State:** `windowPinned: boolean` in `App.tsx`
 - **CSS class:** `is-window-pinned` on `.focus-shell`
 - **Key CSS rules:** `.focus-shell.is-window-pinned .focus-top-right > :not(.window-pin-control)` hides all header buttons except the pin button itself

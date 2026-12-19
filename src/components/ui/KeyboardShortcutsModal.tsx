@@ -1,6 +1,16 @@
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { shouldIgnoreEscape } from "../../lib/dom";
 import { Icon } from "./Icon";
+
+const FOCUSABLE_SELECTOR = [
+  "button:not([disabled])",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "a[href]",
+  '[tabindex]:not([tabindex="-1"])',
+].join(",");
 
 interface KeyboardShortcutsModalProps {
   open: boolean;
@@ -23,6 +33,7 @@ const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
     items: [
       { keys: ["Spacja"], description: "Start / Pauza sesji i audio" },
       { keys: ["R"], description: "Losowe odtwarzanie wł. / wył. (shuffle)" },
+      { keys: ["Shift", "R"], description: "Powtarzanie utworu wł. / wył. (repeat)" },
       { keys: ["→", "N"], description: "Następny utwór" },
       { keys: ["←", "P"], description: "Poprzedni utwór" },
       { keys: ["[", "]"], description: "Zwolnij / Przyspiesz muzykę (±10%)" },
@@ -40,7 +51,9 @@ const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
   {
     title: "Sztuczna Inteligencja & Zadania",
     items: [
-      { keys: ["Ctrl", "M"], description: "Szybkie rozbicie subtaska przez AI Gemini" },
+      // `Ctrl+M` used to be listed here. It was never wired to anything: the
+      // global handler matched the chord and then returned without acting, and
+      // the per-row AI button in MiniGoalChecklist is the only real trigger.
       { keys: ["?"], description: "Otwórz / Zamknij tę ściągę skrótów" },
     ],
   },
@@ -52,19 +65,54 @@ export function KeyboardShortcutsModal({
 }: KeyboardShortcutsModalProps) {
   const shouldReduceMotion = useReducedMotion() ?? false;
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     const focusTimer = setTimeout(() => {
       closeButtonRef.current?.focus({ preventScroll: true });
     }, 0);
-    return () => clearTimeout(focusTimer);
+    return () => {
+      clearTimeout(focusTimer);
+      // Restore focus to whatever opened the cheatsheet; without this it
+      // landed on <body> with no visible focus anywhere.
+      previousFocusRef.current?.focus?.({ preventScroll: true });
+      previousFocusRef.current = null;
+    };
   }, [open]);
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
+      if (shouldIgnoreEscape(event)) return;
       event.preventDefault();
       onClose();
+      return;
+    }
+    // Trap Tab inside the dialog. Without it a single Tab moved focus onto the
+    // player controls behind the overlay, so Space/L/T kept firing while the
+    // cheatsheet was on screen.
+    if (event.key !== "Tab" || !panelRef.current) return;
+    const focusables = Array.from(
+      panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+    );
+    if (focusables.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || !panelRef.current.contains(active))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
     }
   };
 
@@ -89,7 +137,12 @@ export function KeyboardShortcutsModal({
           <motion.button
             type="button"
             className="shortcuts-modal-backdrop"
-            aria-label="Close shortcuts cheatsheet"
+            /* The backdrop is a SIBLING of the panel inside the
+               `aria-modal="true"` container. Without `aria-hidden` it was
+               announced as a second, focusable "Close" control inside the modal
+               region — the exact defect MobileMenu.tsx already documents and
+               fixes. `tabIndex={-1}` keeps it out of the tab order. */
+            aria-hidden="true"
             tabIndex={-1}
             onClick={onClose}
             initial={{ opacity: 0 }}
@@ -99,6 +152,7 @@ export function KeyboardShortcutsModal({
           />
 
           <motion.div
+            ref={panelRef}
             className="shortcuts-modal-panel"
             initial={
               shouldReduceMotion

@@ -1,15 +1,13 @@
 import { memo, useMemo } from "react";
 import type { Track } from "../../types";
 import type { TrackCategory, TrackCategoryStatus } from "../../lib/gemini";
+import { cssUrl, escapeTex } from "../../lib/format";
 import { Icon } from "../ui/Icon";
 import { KaTeXTooltip } from "../ui/KaTeXTooltip";
 
-function escapeTex(value: string): string {
-  return value.replace(/([\\{}$&#^_~%])/g, "\\$1");
-}
-
 interface TrackMetaDisplayProps {
   currentTrack: Track | null;
+  isPlaying: boolean;
   favoriteTrackIds: string[];
   favoriteBursting: boolean;
   categoryStatus: TrackCategoryStatus;
@@ -26,6 +24,7 @@ interface TrackMetaDisplayProps {
 // PERF: memo — parent re-renders every timer tick; track meta rarely changes.
 export const TrackMetaDisplay = memo(function TrackMetaDisplay({
   currentTrack,
+  isPlaying,
   favoriteTrackIds,
   favoriteBursting,
   categoryStatus,
@@ -42,7 +41,7 @@ export const TrackMetaDisplay = memo(function TrackMetaDisplay({
     const art = currentTrack?.thumbnailDataUrl ?? currentTrack?.thumbnail;
     if (!art) return undefined;
     return {
-      backgroundImage: `linear-gradient(135deg, rgba(20, 30, 48, 0.2), rgba(10, 15, 25, 0.6)), url("${art.replace(/"/g, "%22")}")`,
+      backgroundImage: `linear-gradient(135deg, rgba(20, 30, 48, 0.2), rgba(10, 15, 25, 0.6)), ${cssUrl(art)}`,
     };
   }, [currentTrack?.thumbnail, currentTrack?.thumbnailDataUrl]);
 
@@ -119,7 +118,10 @@ export const TrackMetaDisplay = memo(function TrackMetaDisplay({
       >
         <button
           type="button"
-          className="cover"
+          // `is-cover-playing` drives the `cover-float` keyframes. The rule and
+          // the @keyframes were both present, but nothing ever set the class,
+          // so the cover sat perfectly still for the entire session.
+          className={isPlaying ? "cover is-cover-playing" : "cover"}
           aria-label={currentTrack?.title ?? "No track"}
           style={coverStyle}
           onClick={() => onOpenHub()}

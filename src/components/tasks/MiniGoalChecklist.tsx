@@ -5,7 +5,14 @@ import {
   hasGeminiConfiguration,
 } from "../../lib/gemini";
 import { playMiniGoalCompletionChime } from "../../lib/phaseCues";
-import { createMiniGoals, normalizeMiniGoalText } from "../../lib/timer";
+import {
+  AI_SUBGOAL_ID_PREFIX,
+  createMiniGoals,
+  isAiSubGoalId,
+  MAX_MINI_GOALS,
+  MAX_MINI_GOAL_TEXT,
+  normalizeMiniGoalText,
+} from "../../lib/timer";
 import type { MiniGoal } from "../../types";
 import { Icon } from "../ui/Icon";
 import { KaTeXTooltip } from "../ui/KaTeXTooltip";
@@ -15,6 +22,9 @@ interface MiniGoalChecklistProps {
   mainGoal?: string;
   userAboutMe?: string;
   workDurationMinutes?: number;
+  /** Real timer shape, so Gemini is prompted with the actual session shape. */
+  timerKind?: "timer" | "intervals";
+  breakDurationMinutes?: number;
   label?: string;
   className?: string;
   isBreakPhase?: boolean;
@@ -29,6 +39,8 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
   mainGoal,
   userAboutMe,
   workDurationMinutes,
+  timerKind,
+  breakDurationMinutes,
   label = "Mini goals",
   className,
   isBreakPhase,
@@ -40,8 +52,21 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
   );
   const [subDrafts, setSubDrafts] = useState<Record<string, string>>({});
   const [decomposingId, setDecomposingId] = useState<string | null>(null);
+  const [breakdownError, setBreakdownError] = useState("");
   const [newSubSubText, setNewSubSubText] = useState<Record<string, string>>({});
   const previousItemsRef = useRef(items);
+  /**
+   * Always-latest `items`, readable from async callbacks.
+   *
+   * `updateItem` used to build its patch from the `items` captured by the
+   * enclosing render's closure. `handleBreakdown` awaits a multi-second Gemini
+   * call and only disables the AI buttons meanwhile, so every keystroke and
+   * checkbox in the meantime produced a NEW `items` — and when the response
+   * landed, the patch was submitted against the pre-request snapshot, silently
+   * reverting every concurrent edit.
+   */
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -101,8 +126,9 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
   }, [items]);
 
   const updateItem = (index: number, patch: Partial<MiniGoal>) => {
+    // Read the LIVE list, not the render-time closure (see `itemsRef`).
     onChange(
-      items.map((item, itemIndex) =>
+      itemsRef.current.map((item, itemIndex) =>
         itemIndex === index ? { ...item, ...patch } : item,
       ),
     );
@@ -150,14 +176,19 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
   };
 
   const handleDeleteMiniGoal = (index: number) => {
-    onChange(items.filter((_, itemIndex) => itemIndex !== index));
+    // Live list, same reason as `updateItem`.
+    onChange(itemsRef.current.filter((_, itemIndex) => itemIndex !== index));
   };
 
   const commitText = (index: number, item: MiniGoal) => {
     const draft = drafts[item.id] ?? item.text;
     const text = normalizeMiniGoalText(draft);
     if (!text) {
-      handleDeleteMiniGoal(index);
+      // A blank/whitespace-only field must NOT silently destroy the subtask
+      // (e.g. select-all + accidental space + click away). Deleting is an
+      // explicit action via the trash button; here we just restore the last
+      // committed text.
+      setDrafts((current) => ({ ...current, [item.id]: item.text }));
       return;
     }
 
@@ -189,8 +220,18 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
       commitText(index, item);
       event.currentTarget.blur();
     } else if (event.key === "Escape") {
+      // Cancel this field's edit only. Every keystroke is already pushed to
+      // the parent, so reverting means writing the committed text back.
+      // stopPropagation keeps the Escape from bubbling to the settings
+      // dialog, which would close it and throw away every other change.
       event.preventDefault();
-      setDrafts((current) => ({ ...current, [item.id]: item.text }));
+      event.stopPropagation();
+      const committed = item.text;
+      setDrafts((current) => ({ ...current, [item.id]: committed }));
+      const normalized = normalizeMiniGoalText(committed);
+      if (normalized && normalized !== committed) {
+        updateItem(index, { text: normalized });
+      }
       event.currentTarget.blur();
     }
   };
@@ -224,7 +265,9 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
     if (!parent || !parent.subGoals) return;
 
     if (!text) {
-      handleDeleteSubGoal(parentIndex, subIndex);
+      // Restore the last committed text instead of destroying the sub-goal;
+      // removal is an explicit action via the trash button.
+      setSubDrafts((current) => ({ ...current, [subItem.id]: subItem.text }));
       return;
     }
 
@@ -265,40 +308,96 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
     setNewSubSubText((current) => ({ ...current, [parent.id]: "" }));
   };
 
-  const handleBreakdown = async (parentIndex: number, item: MiniGoal) => {
+  const handleBreakdown = async (item: MiniGoal) => {
     if (decomposingId !== null) return;
     setDecomposingId(item.id);
+    setBreakdownError("");
+
+    // Identify the target by ID, not by the click-time index. The request takes
+    // seconds, and the user can DELETE an earlier subtask meanwhile — which
+    // shifts every later index, so patching by `parentIndex` wrote the
+    // breakdown onto whatever item had slid into that slot.
+    const parentId = item.id;
+    const snapshot = itemsRef.current;
 
     try {
       const result = await breakdownSubGoalDetailed(
         item,
         mainGoal ?? "",
-        items,
+        snapshot,
         {
-          kind: "timer",
+          kind: timerKind ?? "timer",
           workDurationMinutes: workDurationMinutes ?? 25,
-          breakDurationMinutes: null,
+          breakDurationMinutes: breakDurationMinutes ?? null,
           userAboutMe,
         },
       );
       if (!mountedRef.current) return;
 
       if (result.subGoals.length > 0) {
-        const newSubGoals = createMiniGoals(result.subGoals);
-        updateItem(parentIndex, { subGoals: newSubGoals });
+        const generated = createMiniGoals(result.subGoals);
+        // Re-resolve against the CURRENT list.
+        const liveIndex = itemsRef.current.findIndex(
+          (entry) => entry.id === parentId,
+        );
+        // The parent was deleted while the request was in flight: there is
+        // nothing left to attach the breakdown to.
+        if (liveIndex < 0) return;
+
+        const existing = itemsRef.current[liveIndex]?.subGoals ?? [];
+        if (existing.length > 0) {
+          // Never silently destroy sub-goals the user wrote by hand: replace
+          // only the AI-produced tail and keep what is already there.
+          const generatedTexts = new Set(generated.map((goal) => goal.text));
+          const kept = existing.filter(
+            (goal) => !generatedTexts.has(goal.text) && !isAiSubGoalId(goal.id),
+          );
+          updateItem(liveIndex, {
+            subGoals: [
+              ...kept,
+              ...generated.map((goal) => ({
+                ...goal,
+                id: `${AI_SUBGOAL_ID_PREFIX}${goal.id}`,
+              })),
+            ],
+          });
+        } else {
+          updateItem(liveIndex, { subGoals: generated });
+        }
+      } else {
+        setBreakdownError("AI nie zwrócił żadnego podzadania.");
       }
-    } catch {
-      // Gemini breakdown error handled gracefully
+    } catch (error) {
+      // Surface the failure instead of silently doing nothing.
+      setBreakdownError(
+        error instanceof Error
+          ? error.message
+          : "Nie udało się rozłożyć zadania na podzadania.",
+      );
     } finally {
       if (mountedRef.current) setDecomposingId(null);
     }
   };
 
   const [newSubtaskText, setNewSubtaskText] = useState("");
+  // The normalizer truncates beyond the cap, so adding past it through the
+  // inline field would look like a dead button. Disable it explicitly instead.
+  //
+  // Only the INLINE field is gated. `onAddClick` opens the Timer Settings
+  // dialog, which is the only place the cap is actually enforced, so hiding
+  // that trigger at the cap made the list a dead end: with the shipped
+  // `DEFAULT_BREAK_MINI_GOALS` (exactly MAX_MINI_GOALS entries) a user had to
+  // delete a default break suggestion before they could open the dialog and
+  // add their own.
+  const atMaxItems = !onAddClick && items.length >= MAX_MINI_GOALS;
 
   const handleAddSubtask = () => {
     const text = normalizeMiniGoalText(newSubtaskText);
     if (!text) {
+      setNewSubtaskText("");
+      return;
+    }
+    if (items.length >= MAX_MINI_GOALS) {
       setNewSubtaskText("");
       return;
     }
@@ -312,11 +411,12 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
   };
 
   const handleNewSubtaskKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter") {
+    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
       event.preventDefault();
       handleAddSubtask();
     } else if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       setNewSubtaskText("");
       event.currentTarget.blur();
     }
@@ -333,6 +433,11 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
         .filter(Boolean)
         .join(" ")}
     >
+      {breakdownError ? (
+        <p className="mini-goals-breakdown-error" role="alert">
+          {breakdownError}
+        </p>
+      ) : null}
       <ul
         className={["mini-goals-list", className].filter(Boolean).join(" ")}
         aria-label={label}
@@ -362,10 +467,20 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
                 type="text"
                 value={drafts[item.id] ?? item.text}
                 aria-label={`Subtask ${index + 1}`}
+                maxLength={MAX_MINI_GOAL_TEXT}
                 onChange={(event) => handleTextChange(index, item, event)}
                 onBlur={() => commitText(index, item)}
                 onKeyDown={(event) => handleTextKeyDown(index, item, event)}
               />
+              <button
+                type="button"
+                className="mini-subgoal-delete-btn"
+                aria-label={`Delete subtask ${index + 1}`}
+                title="Usuń micro-cel"
+                onClick={() => handleDeleteMiniGoal(index)}
+              >
+                <Icon name="close" size={11} />
+              </button>
               {canUseAiBreakdown ? (
                 <KaTeXTooltip formula="\text{Break down subtask with Gemini AI}">
                   <button
@@ -378,7 +493,7 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
                       .join(" ")}
                     aria-label={`Break down subtask ${index + 1} with AI`}
                     disabled={decomposingId !== null}
-                    onClick={() => void handleBreakdown(index, item)}
+                    onClick={() => void handleBreakdown(item)}
                   >
                     <Icon name="sparkles" size={13} />
                   </button>
@@ -407,6 +522,7 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
                       type="text"
                       value={subDrafts[subItem.id] ?? subItem.text}
                       aria-label={`Sub-task ${subIndex + 1}`}
+                      maxLength={MAX_MINI_GOAL_TEXT}
                       onChange={(e) =>
                         handleSubGoalTextChange(
                           index,
@@ -423,10 +539,25 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
                           e.currentTarget.blur();
                         } else if (e.key === "Escape") {
                           e.preventDefault();
+                          e.stopPropagation();
+                          const committed = subItem.text;
                           setSubDrafts((curr) => ({
                             ...curr,
-                            [subItem.id]: subItem.text,
+                            [subItem.id]: committed,
                           }));
+                          const parent0 = items[index];
+                          if (parent0?.subGoals) {
+                            const normalized = normalizeMiniGoalText(committed);
+                            if (normalized && normalized !== committed) {
+                              updateItem(index, {
+                                subGoals: parent0.subGoals.map((sg, i) =>
+                                  i === subIndex
+                                    ? { ...sg, text: normalized }
+                                    : sg,
+                                ),
+                              });
+                            }
+                          }
                           e.currentTarget.blur();
                         }
                       }}
@@ -475,7 +606,11 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
           </li>
         ))}
         <li className="mini-goal-add-item">
-          {onAddClick ? (
+          {atMaxItems ? (
+            <span className="mini-goal-add-limit" role="note">
+              Osiągnięto limit {MAX_MINI_GOALS} micro-celi
+            </span>
+          ) : onAddClick ? (
             <button
               type="button"
               className="mini-goal-add-trigger-btn"
@@ -494,7 +629,9 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
                 value={newSubtaskText}
                 placeholder="Add subtask…"
                 aria-label="Add new subtask"
+                maxLength={MAX_MINI_GOAL_TEXT}
                 onChange={(e) => setNewSubtaskText(e.target.value)}
+                onBlur={handleAddSubtask}
                 onKeyDown={handleNewSubtaskKeyDown}
               />
             </>

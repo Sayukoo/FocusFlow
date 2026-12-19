@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import type { RemoteTrackInfo, Track } from "../../types";
+import type { Track } from "../../types";
 
 interface TikTokPlayerProps {
   track: Track | null;
@@ -11,7 +11,9 @@ interface TikTokPlayerProps {
   onPlaying: (playing: boolean) => void;
   onEnded: () => void;
   onError: (message: string) => void;
-  onTrackChange?: (info: RemoteTrackInfo) => void;
+  // No `onTrackChange`: the TikTok embed posts player events but never reports
+  // WHICH video is playing, so the prop used to be declared and then silently
+  // dropped by `RemotePlayer`'s spread. See SoundCloudPlayer for the same note.
 }
 
 interface TikTokPlayerMessage {
@@ -145,6 +147,9 @@ export function TikTokPlayer({
     }
     lastSeekTokenRef.current = seekRequest.token;
     sendTikTokMessage(iframe, "seekTo", seekRequest.value);
+    if (playbackRef.current.playing) {
+      sendTikTokMessage(iframe, "play");
+    }
   }, [seekRequest]);
 
   return (

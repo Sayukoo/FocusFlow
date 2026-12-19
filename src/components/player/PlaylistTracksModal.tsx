@@ -1,8 +1,19 @@
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useEffect, useMemo, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { Track } from "../../types";
+import { cssUrl } from "../../lib/format";
+import { shouldIgnoreEscape } from "../../lib/dom";
 import { Icon } from "../ui/Icon";
 import { KaTeXTooltip } from "../ui/KaTeXTooltip";
+
+const FOCUSABLE_SELECTOR = [
+  "button:not([disabled])",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "a[href]",
+  '[tabindex]:not([tabindex="-1"])',
+].join(",");
 
 export interface PlaylistTracksModalProps {
   open: boolean;
@@ -28,6 +39,8 @@ export function PlaylistTracksModal({
   const shouldReduceMotion = useReducedMotion() ?? false;
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const activeItemRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
 
   const favoriteSet = useMemo(
     () => new Set(favoriteTrackIds),
@@ -36,6 +49,10 @@ export function PlaylistTracksModal({
 
   useEffect(() => {
     if (!open) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     const focusTimer = setTimeout(() => {
       closeButtonRef.current?.focus({ preventScroll: true });
       activeItemRef.current?.scrollIntoView({
@@ -43,13 +60,40 @@ export function PlaylistTracksModal({
         behavior: "smooth",
       });
     }, 50);
-    return () => clearTimeout(focusTimer);
+    return () => {
+      clearTimeout(focusTimer);
+      const previous = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
   }, [open]);
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
+      if (shouldIgnoreEscape(event)) return;
       event.preventDefault();
       onClose();
+      return;
+    }
+    // Keep Tab inside the dialog. Without a trap, one Tab moved focus onto the
+    // player controls behind the overlay and the global shortcuts kept firing.
+    if (event.key !== "Tab" || !panelRef.current) return;
+    const focusables = Array.from(
+      panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+    );
+    if (focusables.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || !panelRef.current.contains(active))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
     }
   };
 
@@ -81,7 +125,10 @@ export function PlaylistTracksModal({
           <motion.button
             type="button"
             className="playlist-modal-backdrop"
-            aria-label="Zamknij listę utworów playlisty"
+            /* Sibling of the panel inside the `aria-modal="true"` container:
+               hide it from assistive tech so it is not announced as a second
+               close control inside the dialog. See MobileMenu.tsx. */
+            aria-hidden="true"
             tabIndex={-1}
             onClick={onClose}
             initial={{ opacity: 0 }}
@@ -91,6 +138,7 @@ export function PlaylistTracksModal({
           />
 
           <motion.div
+            ref={panelRef}
             className="playlist-modal-panel"
             initial={
               shouldReduceMotion
@@ -181,7 +229,7 @@ export function PlaylistTracksModal({
                           style={
                             thumbnail
                               ? {
-                                  backgroundImage: `linear-gradient(135deg, rgba(14, 25, 45, 0.18), rgba(17, 9, 28, 0.5)), url("${thumbnail.replace(/"/g, "%22")}")`,
+                                  backgroundImage: `linear-gradient(135deg, rgba(14, 25, 45, 0.18), rgba(17, 9, 28, 0.5)), ${cssUrl(thumbnail)}`,
                                 }
                               : undefined
                           }

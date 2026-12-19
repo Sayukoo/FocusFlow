@@ -9,7 +9,10 @@ import {
   isTrackSharedWithAnotherProfile,
   loadProfileStore,
   moveTrackToProfile,
+  moveProfileTrackById,
   reconcileProfileTracks,
+  removeTracksFromProfile,
+  removeTracksFromProfiles,
   reorderProfileTracks,
   saveProfileStore,
   setActiveProfile,
@@ -84,8 +87,123 @@ describe("profile storage", () => {
     expect(getProfileFavoriteIds(deepWork)).toEqual([]);
   });
 
-  it("detects tracks shared with another profile", () => {
+  it("forgets a removed track's profile override", () => {
+    // Regression: overrides have absolute precedence on the next reconcile,
+    // so a surviving entry silently dragged a re-added track back to the
+    // profile it had been deleted from.
+    const custom = addCustomProfile(createDefaultProfileStore(), "Writing").store;
+    const writing = custom.profiles.find((profile) => profile.name === "Writing")!;
+    const moved = moveTrackToProfile(custom, "track-1", writing.id);
+    expect(moved.userProfileOverrides?.["track-1"]).toBe(writing.id);
+
+    const removed = removeTracksFromProfiles(moved, ["track-1"]);
+    expect(removed.userProfileOverrides?.["track-1"]).toBeUndefined();
+  });
+
+  it("drops ids for tracks that no longer exist during reconcile", () => {
+    // Otherwise the stored id list only ever grew, so its length drifted away
+    // from the visible track list.
+    const store = assignTracksToProfile(
+      createDefaultProfileStore(),
+      "deep-work",
+      ["track-1"],
+    );
+    const reconciled = reconcileProfileTracks(store, ["track-2"]);
+    expect(getProfileTrackIds(reconciled, "deep-work")).toEqual(["track-2"]);
+  });
+
+  it("clears overrides when removing from a single profile", () => {
+    // Regression: `removeTracksFromProfiles` cleared `userProfileOverrides` but
+    // `removeTracksFromProfile` did not. A surviving override wins on the next
+    // reconcile, which re-added the track to the overridden profile AND pulled
+    // it out of every other one — so "remove from this profile" silently
+    // reverted for a track that lived in two profiles.
     const custom = addCustomProfile(
+      createDefaultProfileStore(),
+      "Writing",
+    ).store;
+    const writing = custom.profiles.find((profile) => profile.name === "Writing")!;
+    const moved = moveTrackToProfile(custom, "track-1", writing.id);
+    const shared = assignTracksToProfile(moved, "deep-work", ["track-1"]);
+
+    const removed = removeTracksFromProfile(shared, writing.id, ["track-1"]);
+    expect(removed.userProfileOverrides?.["track-1"]).toBeUndefined();
+
+    // And it must STAY removed across a reconcile.
+    const reconciled = reconcileProfileTracks(removed, ["track-1"]);
+    expect(getProfileTrackIds(reconciled, writing.id)).not.toContain("track-1");
+    expect(getProfileTrackIds(reconciled, "deep-work")).toContain("track-1");
+  });
+
+  it("keeps a shared track in its other profile when removed from one", () => {
+    const custom = addCustomProfile(
+      createDefaultProfileStore(),
+      "Writing",
+    ).store;
+    const writing = custom.profiles.find((profile) => profile.name === "Writing")!;
+    const shared = assignTracksToProfile(
+      assignTracksToProfile(custom, "deep-work", ["track-1", "track-2"]),
+      writing!.id,
+      ["track-1"],
+    );
+
+    const removed = removeTracksFromProfile(shared, writing.id, ["track-1"]);
+    expect(getProfileTrackIds(removed, writing.id)).toEqual([]);
+    expect(getProfileTrackIds(removed, "deep-work")).toEqual([
+      "track-1",
+      "track-2",
+    ]);
+  });
+
+  it("reconcile is idempotent and preserves manual ordering", () => {
+    // The Set-based rewrite of reconcileProfileTracks must not reorder, drop or
+    // duplicate anything: running it twice has to equal running it once.
+    const custom = addCustomProfile(
+      createDefaultProfileStore(),
+      "Writing",
+    ).store;
+    const writing = custom.profiles.find((profile) => profile.name === "Writing")!;
+    const seeded = assignTracksToProfile(custom, "deep-work", [
+      "track-3",
+      "track-1",
+      "track-2",
+    ]);
+    const withOverride = moveTrackToProfile(seeded, "track-2", writing.id);
+
+    const once = reconcileProfileTracks(withOverride, [
+      "track-1",
+      "track-2",
+      "track-3",
+    ]);
+    const twice = reconcileProfileTracks(once, [
+      "track-1",
+      "track-2",
+      "track-3",
+    ]);
+
+    expect(twice.trackIdsByProfile).toEqual(once.trackIdsByProfile);
+    // Manual order inside deep-work survives (override pulled track-2 out).
+    expect(getProfileTrackIds(once, "deep-work")).toEqual([
+      "track-3",
+      "track-1",
+    ]);
+    expect(getProfileTrackIds(once, writing.id)).toEqual(["track-2"]);
+  });
+
+  it("does not duplicate a track that is already in its target profile", () => {
+    const store = assignTracksToProfile(
+      createDefaultProfileStore(),
+      "deep-work",
+      ["track-1", "track-1", "track-2"],
+    );
+    const reconciled = reconcileProfileTracks(store, ["track-1", "track-2"]);
+    expect(getProfileTrackIds(reconciled, "deep-work")).toEqual([
+      "track-1",
+      "track-2",
+    ]);
+  });
+
+  it("detects tracks shared with another profile", () => {    const custom = addCustomProfile(
       createDefaultProfileStore(),
       "Writing",
     ).store;
@@ -279,6 +397,75 @@ describe("profile storage", () => {
       "track-c",
       "track-b",
     ]);
+  });
+
+  describe("moveProfileTrackById", () => {
+    it("matches the UI splice when moving a track to a later slot", () => {
+      // visible = [a, b, c, d]; move a (0) to 2 -> [b, c, a, d], i.e. the
+      // moved track lands immediately AFTER the element that held slot 2.
+      const store = createDefaultProfileStore();
+      store.trackIdsByProfile["deep-work"] = ["a", "b", "c", "d"];
+      const next = moveProfileTrackById(store, "deep-work", "a", "c", true);
+      expect(getProfileTrackIds(next, "deep-work")).toEqual(["b", "c", "a", "d"]);
+    });
+
+    it("matches the UI splice when moving a track to an earlier slot", () => {
+      // visible = [a, b, c, d]; move d (3) to 1 -> [a, d, b, c], i.e. the
+      // moved track lands immediately BEFORE the element that held slot 1.
+      const store = createDefaultProfileStore();
+      store.trackIdsByProfile["deep-work"] = ["a", "b", "c", "d"];
+      const next = moveProfileTrackById(store, "deep-work", "d", "b", false);
+      expect(getProfileTrackIds(next, "deep-work")).toEqual(["a", "d", "b", "c"]);
+    });
+
+    it("reorders correctly even when the store holds stale ids the view skipped", () => {
+      // Regression: the visible list is built by walking the stored ids and
+      // SKIPPING ones that no longer resolve to a track, so visible[i] and
+      // ids[i] are different elements as soon as a single stale id exists.
+      // Splicing the store by the UI's numeric index then moved the wrong
+      // track and scrambled the profile on the next refresh.
+      const store = createDefaultProfileStore();
+      store.trackIdsByProfile["deep-work"] = [
+        "deleted-file",
+        "a",
+        "b",
+        "c",
+      ];
+      // Visible list is [a, b, c]. The UI calls this with visible indices, so
+      // the hook translates them to (movedId, targetId) before reaching here.
+      const next = moveProfileTrackById(store, "deep-work", "a", "c", true);
+      expect(getProfileTrackIds(next, "deep-work")).toEqual([
+        "deleted-file",
+        "b",
+        "c",
+        "a",
+      ]);
+      // Every real track survived — no scrambling, nothing lost.
+      expect(getProfileTrackIds(next, "deep-work")).toEqual(
+        expect.arrayContaining(["a", "b", "c"]),
+      );
+    });
+
+    it("leaves the store untouched when the target is not a member", () => {
+      const store = createDefaultProfileStore();
+      store.trackIdsByProfile["deep-work"] = ["a", "b", "c"];
+      const next = moveProfileTrackById(store, "deep-work", "a", "zzz", true);
+      expect(getProfileTrackIds(next, "deep-work")).toEqual(["a", "b", "c"]);
+    });
+
+    it("is a no-op when the moved track is the target", () => {
+      const store = createDefaultProfileStore();
+      store.trackIdsByProfile["deep-work"] = ["a", "b", "c"];
+      const next = moveProfileTrackById(store, "deep-work", "b", "b", true);
+      expect(getProfileTrackIds(next, "deep-work")).toEqual(["a", "b", "c"]);
+    });
+
+    it("does not mutate the input store", () => {
+      const store = createDefaultProfileStore();
+      store.trackIdsByProfile["deep-work"] = ["a", "b", "c"];
+      moveProfileTrackById(store, "deep-work", "a", "c", true);
+      expect(getProfileTrackIds(store, "deep-work")).toEqual(["a", "b", "c"]);
+    });
   });
 });
 

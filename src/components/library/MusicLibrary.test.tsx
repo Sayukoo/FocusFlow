@@ -53,7 +53,7 @@ describe("MusicLibrary delete action", () => {
   it("does not change playback when browsing, until the queue play button is pressed", () => {
     const { onPlayQueue } = renderLibrary();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Ostatni" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ostatni", pressed: false }));
     expect(onPlayQueue).not.toHaveBeenCalled();
 
     fireEvent.click(
@@ -85,7 +85,7 @@ describe("MusicLibrary delete action", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: "Informacja o mnie" }));
+    fireEvent.click(screen.getByRole("button", { name: "Informacja o mnie" }));
     const textarea = screen.getByRole("textbox", { name: "Informacje o mnie" });
     expect(textarea).toHaveValue("Old context");
 
@@ -93,6 +93,104 @@ describe("MusicLibrary delete action", () => {
     fireEvent.click(screen.getByRole("button", { name: "Zapisz" }));
 
     expect(onUserAboutMeChange).toHaveBeenCalledWith("New context text");
+  });
+
+  it("does not destroy an in-progress About-me draft when the value changes underneath", () => {
+    // Regression: this textarea and the Timer Settings dialog edit the SAME
+    // `timerSettings.userAboutMe`, and both overlays can be open at once. The
+    // re-seed effect used to fire on every `userAboutMe` change, so opening
+    // Timer Settings over the hub and hitting Apply silently wiped whatever
+    // had been typed here.
+    const { rerender } = render(
+      <MusicLibrary
+        tracks={[track]}
+        activeProfileName="Deep Work"
+        currentTrackCategory={null}
+        currentTrackId={null}
+        favoriteTrackIds={[]}
+        favoritesOnly={false}
+        busy={false}
+        userAboutMe="Saved context"
+        onImport={vi.fn()}
+        onAddLink={vi.fn()}
+        onDropFiles={vi.fn()}
+        onSelect={vi.fn()}
+        onRemove={vi.fn()}
+        onToggleFavorite={vi.fn()}
+        onPlayQueue={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Informacja o mnie" }));
+    const textarea = screen.getByRole("textbox", { name: "Informacje o mnie" });
+    fireEvent.change(textarea, { target: { value: "A long draft the user is typing" } });
+    textarea.focus();
+
+    // Something else (the Timer Settings dialog) writes the same field.
+    rerender(
+      <MusicLibrary
+        tracks={[track]}
+        activeProfileName="Deep Work"
+        currentTrackCategory={null}
+        currentTrackId={null}
+        favoriteTrackIds={[]}
+        favoritesOnly={false}
+        busy={false}
+        userAboutMe="Changed elsewhere"
+        onImport={vi.fn()}
+        onAddLink={vi.fn()}
+        onDropFiles={vi.fn()}
+        onSelect={vi.fn()}
+        onRemove={vi.fn()}
+        onToggleFavorite={vi.fn()}
+        onPlayQueue={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("textbox", { name: "Informacje o mnie" })).toHaveValue(
+      "A long draft the user is typing",
+    );
+  });
+
+  it("exposes the view switcher as toggle buttons, not a tab widget", () => {
+    // A `role="tablist"` with no `role="tabpanel"`, no `aria-controls` and no
+    // arrow-key handling announces a tab widget whose tabs control nothing.
+    renderLibrary();
+    const group = screen.getByRole("group", { name: "Music library views" });
+    expect(group).toBeInTheDocument();
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+
+    const featured = screen.getByRole("button", { name: "Wyróżniony" });
+    expect(featured).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Ulubione" }));
+    expect(screen.getByRole("button", { name: "Ulubione" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "Wyróżniony" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  });
+
+  it("moves between views with the arrow keys", () => {
+    renderLibrary();
+    const group = screen.getByRole("group", { name: "Music library views" });
+
+    fireEvent.keyDown(group, { key: "ArrowRight" });
+    expect(screen.getByRole("button", { name: "Playlisty" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Wraps around in both directions.
+    fireEvent.keyDown(group, { key: "ArrowLeft" });
+    fireEvent.keyDown(group, { key: "ArrowLeft" });
+    expect(screen.getByRole("button", { name: "Informacja o mnie" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
   });
 
   it("switches to Playlisty tab and shows all tracks in the playlist", () => {
@@ -138,7 +236,7 @@ describe("MusicLibrary delete action", () => {
     );
 
     // Click Playlisty tab
-    fireEvent.click(screen.getByRole("tab", { name: "Playlisty" }));
+    fireEvent.click(screen.getByRole("button", { name: "Playlisty" }));
 
     // Playlist header should appear
     expect(screen.getByText("Polski Punk i Trap")).toBeInTheDocument();

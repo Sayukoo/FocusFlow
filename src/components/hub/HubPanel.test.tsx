@@ -66,10 +66,10 @@ describe("HubPanel", () => {
     render(<HubPanel {...createProps()} />);
 
     expect(
-      screen.queryByRole("tab", { name: /^muzyka$/i }),
+      screen.queryByRole("button", { name: /^muzyka$/i }),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("tab", { name: /konto i profile/i }),
+      screen.queryByRole("button", { name: /konto i profile/i }),
     ).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Delete Focus track from Deep Work" }),
@@ -77,7 +77,7 @@ describe("HubPanel", () => {
     expect(screen.queryByText("Konto i profile")).not.toBeInTheDocument();
 
     // Verify Informacja o mnie tab in library
-    const aboutTab = screen.getByRole("tab", { name: "Informacja o mnie" });
+    const aboutTab = screen.getByRole("button", { name: "Informacja o mnie" });
     expect(aboutTab).toBeVisible();
     fireEvent.click(aboutTab);
     expect(
@@ -157,10 +157,12 @@ describe("HubPanel", () => {
       />,
     );
 
-    // Each student profile is listed and selectable.
-    const aniaOption = screen.getByRole("option", { name: /ania/i });
-    expect(aniaOption).toHaveAttribute("aria-selected", "true");
-    fireEvent.click(screen.getByRole("option", { name: /deep work/i }));
+    // Each student profile is listed and selectable. Queried by class because
+    // KaTeXTooltip mirrors each label into a tooltip node, so the accessible
+    // name matches two elements.
+    const aniaOption = document.querySelector(".profile-option-select[aria-pressed='true']");
+    expect(aniaOption).toHaveTextContent(/ania/i);
+    fireEvent.click(screen.getAllByRole("button", { name: /deep work/i })[0]);
     expect(onSelectProfile).toHaveBeenCalledWith("deep-work");
 
     // The header shows the active student profile instead of a category.

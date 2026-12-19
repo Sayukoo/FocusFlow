@@ -467,6 +467,9 @@ export function YouTubePlayer({
     }
     lastSeekTokenRef.current = seekRequest.token;
     player.seekTo(seekRequest.value, true);
+    if (playbackRef.current.playing) {
+      player.playVideo();
+    }
   }, [seekRequest]);
 
   useEffect(() => {
@@ -497,59 +500,62 @@ function loadYouTubeApi(): Promise<YouTubeApi> {
   if (youtubeApiPromise) return youtubeApiPromise;
 
   youtubeApiPromise = new Promise<YouTubeApi>((resolve, reject) => {
-    let resolved = false;
+    let settled = false;
     const existingScript = document.querySelector(
       'script[src="https://www.youtube.com/iframe_api"]',
     );
     const previousReady = window.onYouTubeIframeAPIReady;
 
     let pollTimer: number | null = null;
+    let giveUpTimer: number | null = null;
     const cleanup = () => {
       if (pollTimer !== null) {
         window.clearInterval(pollTimer);
         pollTimer = null;
       }
-    };
-
-    const handleReady = () => {
-      if (resolved) return;
-      if (window.YT?.Player) {
-        resolved = true;
-        cleanup();
-        resolve(window.YT);
+      if (giveUpTimer !== null) {
+        window.clearTimeout(giveUpTimer);
+        giveUpTimer = null;
       }
+    };
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      // Reset the shared promise so a later attempt can retry instead of
+      // replaying this rejection forever.
+      youtubeApiPromise = null;
+      reject(new Error(message));
+    };
+    const succeed = () => {
+      if (settled || !window.YT?.Player) return;
+      settled = true;
+      cleanup();
+      resolve(window.YT);
     };
 
     window.onYouTubeIframeAPIReady = () => {
       previousReady?.();
-      handleReady();
+      succeed();
     };
 
-    pollTimer = window.setInterval(() => {
-      if (window.YT?.Player) {
-        handleReady();
-      }
-    }, 100);
+    pollTimer = window.setInterval(succeed, 100);
+    // The old code polled forever: with the script blocked (ad blocker) or an
+    // already-present tag that had errored earlier, the promise never settled
+    // and the interval ran for the lifetime of the app.
+    giveUpTimer = window.setTimeout(
+      () => fail("YouTube player did not initialize in time."),
+      15_000,
+    );
 
     if (existingScript) return;
 
     const script = document.createElement("script");
     script.src = "https://www.youtube.com/iframe_api";
     script.async = true;
-    script.onerror = () => {
-      cleanup();
-      youtubeApiPromise = null;
-      reject(new Error("Could not load YouTube player."));
-    };
+    script.onerror = () => fail("Could not load YouTube player.");
     document.head.appendChild(script);
   });
-
-  youtubeApiPromise.then(
-    () => undefined,
-    () => {
-      youtubeApiPromise = null;
-    },
-  );
 
   return youtubeApiPromise;
 }

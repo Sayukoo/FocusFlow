@@ -1,12 +1,12 @@
-import katex from "katex";
 import { createPortal } from "react-dom";
 import {
   cloneElement,
   isValidElement,
+  useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
-  useMemo,
   useState,
   type CSSProperties,
   type FocusEvent,
@@ -14,7 +14,66 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import "katex/dist/katex.min.css";
+
+interface KatexLike {
+  renderToString(
+    formula: string,
+    options: Record<string, unknown>,
+  ): string;
+}
+
+/**
+ * PERF: KaTeX is ~280 kB of JS and pulls ~1 MB of webfonts via
+ * `katex/dist/katex.min.css`. A static `import katex from "katex"` put all of
+ * it in the startup bundle even though the tooltips in this app only ever
+ * render trivial formulas (`\text{...}`, `\infty`, `\%`) and only after a hover.
+ *
+ * Both the renderer and its stylesheet are therefore loaded through a single
+ * shared dynamic import, so they land in their own chunk and are fetched once,
+ * during idle time, instead of blocking the first paint.
+ *
+ * Until the chunk arrives, the bubble shows the plain-text fallback — the same
+ * fallback KaTeX errors already used — so nothing is ever blank or broken.
+ */
+type KatexNamespace = KatexLike & { default?: KatexLike };
+
+let katexPromise: Promise<KatexLike | null> | null = null;
+let katexPreloadScheduled = false;
+
+function loadKatex(): Promise<KatexLike | null> {
+  katexPromise ??= Promise.all([
+    import("katex"),
+    import("katex/dist/katex.min.css"),
+  ])
+    .then(([namespace]) => {
+      // Vite interops the CommonJS build as `{ default: katex }`, but keep the
+      // namespace form working for ESM-compatible resolutions.
+      const candidate = namespace as unknown as KatexNamespace;
+      return typeof candidate.renderToString === "function"
+        ? candidate
+        : (candidate.default ?? null);
+    })
+    .catch(() => null);
+  return katexPromise;
+}
+
+/**
+ * Start fetching the KaTeX chunk once, as soon as anything renders a tooltip.
+ * There are several tooltips on screen (three per track card), so the shared
+ * promise keeps this to a single network request.
+ */
+function preloadKatexOnce(): void {
+  if (katexPreloadScheduled) return;
+  katexPreloadScheduled = true;
+  const start = () => {
+    void loadKatex();
+  };
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(start);
+  } else {
+    window.setTimeout(start, 200);
+  }
+}
 
 interface KaTeXTooltipProps {
   formula: string;
@@ -46,19 +105,63 @@ export function KaTeXTooltip({
 
   // PERF: render the KaTeX markup lazily — only once the tooltip actually
   // opens. Previously every mounted tooltip (3 per track card!) rendered its
-  // formula on mount even if it was never hovered.
-  const html = useMemo(() => {
-    if (!open) return "";
-    try {
-      return katex.renderToString(formula, {
-        throwOnError: false,
-        displayMode: false,
-        output: "html",
-      });
-    } catch {
-      return escapeHtml(formulaToText(formula));
+  // formula on mount even if it was never hovered. Now it also waits for the
+  // (separately chunked) KaTeX module, showing the plain-text fallback until it
+  // lands.
+  const katexRef = useRef<KatexLike | null>(null);
+  const [html, setHtml] = useState("");
+
+  useEffect(() => {
+    preloadKatexOnce();
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("keydown", dismiss, true);
+    return () => window.removeEventListener("keydown", dismiss, true);
+  }, [open]);
+
+  const renderFormula = useCallback(
+    (katex: KatexLike, target: string) => {
+      try {
+        return katex.renderToString(target, {
+          throwOnError: false,
+          displayMode: false,
+          output: "html",
+        });
+      } catch {
+        return escapeHtml(formulaToText(target));
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!open) {
+      setHtml("");
+      return;
     }
-  }, [formula, open]);
+
+    const loaded = katexRef.current;
+    if (loaded) {
+      setHtml(renderFormula(loaded, formula));
+      return;
+    }
+
+    setHtml(escapeHtml(formulaToText(formula)));
+    let active = true;
+    void loadKatex().then((katex) => {
+      if (!active || !katex) return;
+      katexRef.current = katex;
+      setHtml(renderFormula(katex, formula));
+    });
+    return () => {
+      active = false;
+    };
+  }, [formula, open, renderFormula]);
 
   useLayoutEffect(() => {
     if (!open || !wrapperRef.current || !bubbleRef.current) return;

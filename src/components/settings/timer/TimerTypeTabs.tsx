@@ -13,9 +13,15 @@ export function TimerTypeTabs({
   onChooseKind,
 }: TimerTypeTabsProps) {
   return (
+    /* A group of mode toggle buttons, NOT a tablist. There is no tabpanel,
+       no `aria-controls` target, no roving tabindex and no arrow-key handling,
+       so `role="tablist"`/`role="tab"` advertised a widget that does not exist
+       and made screen readers announce the panels as missing. Toggle buttons
+       with `aria-pressed` are fully specified — and match what the genre
+       filter group in the library already does. */
     <div
       className="timer-tabs timer-tabs--primary"
-      role="tablist"
+      role="group"
       aria-label="Timer type"
     >
       <TimerTab

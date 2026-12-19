@@ -2,7 +2,8 @@
 export { Icon } from "./ui/Icon";
 export { KaTeXTooltip } from "./ui/KaTeXTooltip";
 export { MobileMenu } from "./ui/MobileMenu";
-export { HotkeysModal } from "./ui/HotkeysModal";
+// NOTE: HotkeysModal was removed — it was dead code (never rendered) that
+// documented a stale, shorter shortcut list than the real cheatsheet.
 export { KeyboardShortcutsModal } from "./ui/KeyboardShortcutsModal";
 
 // Audio & Remote Players

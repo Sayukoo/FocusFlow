@@ -106,21 +106,49 @@ export function hasGeminiConfiguration(): boolean {
   return Boolean(getGeminiApiKey());
 }
 
-export function loadTrackCategoryCache(): Record<string, TrackCategory> {
-  try {
-    const raw = localStorage.getItem(CATEGORY_CACHE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+/**
+ * `getTrackCategory` is called per track from the playback hot path
+ * (auto-advance on every `timeupdate`), and each call used to re-read and
+ * re-parse the whole cache out of localStorage. Memoise on the raw string so
+ * the JSON.parse happens only when the cache actually changed.
+ */
+let categoryCacheRaw: string | null = null;
+let categoryCacheParsed: Record<string, TrackCategory> = {};
+/** `categoryCacheRaw` can legitimately be null, so a separate flag is needed
+ *  to express "the in-memory copy is stale" without colliding with that. */
+let categoryCacheDirty = true;
 
-    return Object.fromEntries(
+export function loadTrackCategoryCache(): Record<string, TrackCategory> {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(CATEGORY_CACHE_KEY);
+  } catch {
+    return {};
+  }
+  if (!categoryCacheDirty && raw === categoryCacheRaw) {
+    return categoryCacheParsed;
+  }
+  categoryCacheDirty = false;
+  categoryCacheRaw = raw;
+  if (!raw) {
+    categoryCacheParsed = {};
+    return categoryCacheParsed;
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      categoryCacheParsed = {};
+      return categoryCacheParsed;
+    }
+    categoryCacheParsed = Object.fromEntries(
       Object.entries(parsed).filter(
         ([, value]) => typeof value === "string" && isTrackCategory(value),
       ),
     ) as Record<string, TrackCategory>;
   } catch {
-    return {};
+    categoryCacheParsed = {};
   }
+  return categoryCacheParsed;
 }
 
 export function saveTrackCategory(
@@ -128,9 +156,15 @@ export function saveTrackCategory(
   category: TrackCategory,
 ): void {
   try {
-    const cache = loadTrackCategoryCache();
-    cache[trackId] = category;
-    localStorage.setItem(CATEGORY_CACHE_KEY, JSON.stringify(cache));
+    const cache = { ...loadTrackCategoryCache(), [trackId]: category };
+    // PERF: serialize once. This ran `JSON.stringify` over the whole cache
+    // twice per classification (once for the write, once for the memo).
+    const json = JSON.stringify(cache);
+    localStorage.setItem(CATEGORY_CACHE_KEY, json);
+    // Keep the memo in sync without mutating the object handed out earlier.
+    categoryCacheParsed = cache;
+    categoryCacheRaw = json;
+    categoryCacheDirty = false;
   } catch {
     // A storage policy or private browsing mode must not break playback.
   }

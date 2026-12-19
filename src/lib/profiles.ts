@@ -100,24 +100,41 @@ export function reconcileProfileTracks(
     }
   }
 
+  // PERF: build the membership lookups once. This loop runs on every
+  // `refresh()` (import, profile switch, thumbnail hydration, initial load) and
+  // used to do a linear `knownIds.includes()` per target plus another linear
+  // `list.includes()` per (target x profile) — quadratic in library size, ~16M
+  // string comparisons for a 2000-track library with 3 profiles, synchronously
+  // on the main thread.
+  const profileIds = new Set(next.profiles.map((p) => p.id));
+  const known = new Set(knownIds);
+  const memberships = new Map<string, Set<string>>(
+    Object.keys(next.trackIdsByProfile).map((profileId) => [
+      profileId,
+      new Set(next.trackIdsByProfile[profileId] ?? []),
+    ]),
+  );
+
   // Enforce explicit profile assignments and purge cross-contamination
   for (const [trackId, targetProfileId] of Object.entries(effectiveTargets)) {
-    if (!next.profiles.some((p) => p.id === targetProfileId)) continue;
-    if (!knownIds.includes(trackId)) continue;
+    if (!profileIds.has(targetProfileId)) continue;
+    if (!known.has(trackId)) continue;
 
-    next.trackIdsByProfile[targetProfileId] = unique([
-      ...(next.trackIdsByProfile[targetProfileId] ?? []),
-      trackId,
-    ]);
+    const targetList = next.trackIdsByProfile[targetProfileId] ?? [];
+    if (!memberships.get(targetProfileId)?.has(trackId)) {
+      targetList.push(trackId);
+      next.trackIdsByProfile[targetProfileId] = unique(targetList);
+    }
 
     // Ensure it is removed from every other profile so tracks never leak
     // across profiles (custom profiles included).
-    for (const otherId of Object.keys(next.trackIdsByProfile)) {
+    for (const [otherId, members] of memberships) {
       if (otherId === targetProfileId) continue;
-      const list = next.trackIdsByProfile[otherId];
-      if (list?.includes(trackId)) {
-        next.trackIdsByProfile[otherId] = list.filter((id) => id !== trackId);
-      }
+      if (!members.has(trackId)) continue;
+      next.trackIdsByProfile[otherId] = (next.trackIdsByProfile[otherId] ?? []).filter(
+        (id) => id !== trackId,
+      );
+      members.delete(trackId);
     }
   }
 
@@ -138,6 +155,7 @@ export function reconcileProfileTracks(
       ...loadLegacyFavoriteIds(),
     ]);
     next.migrationComplete = true;
+    pruneUnknownTrackIds(next, knownIds);
     return next;
   }
 
@@ -153,7 +171,26 @@ export function reconcileProfileTracks(
     ]);
   }
 
+  // Prune ids for tracks that no longer exist. Without this the stored id
+  // list only ever grew, so its length drifted further and further from the
+  // visible track list (and the two were then bounds-checked separately).
+  pruneUnknownTrackIds(next, knownIds);
+
   return next;
+}
+
+/**
+ * Drops stored track ids that no longer exist. Without this the id lists only
+ * ever grew (deleted files stayed forever), so their length drifted away from
+ * the visible track list — and the two were bounds-checked independently.
+ */
+function pruneUnknownTrackIds(store: ProfileStore, knownIds: string[]): void {
+  const known = new Set(knownIds);
+  for (const profileId of Object.keys(store.trackIdsByProfile)) {
+    store.trackIdsByProfile[profileId] = (
+      store.trackIdsByProfile[profileId] ?? []
+    ).filter((id) => known.has(id));
+  }
 }
 
 export function moveTrackToProfile(
@@ -214,6 +251,43 @@ export function reorderProfileTracks(
   return next;
 }
 
+/**
+ * Reorders a profile's stored id list by TRACK ID rather than by index.
+ *
+ * The visible track list is built by walking the stored ids and skipping any
+ * that no longer resolve to a track, so `visible[i]` and `ids[i]` are only the
+ * same element while the two lists are in lockstep. `reorderProfileTracks`
+ * splices the store by the same numeric indices the UI used on the *visible*
+ * list, so a single stale id was enough to move the wrong entry and scramble
+ * the rest of the profile on the next refresh.
+ *
+ * `afterTarget` mirrors the semantics of the UI splice: dropping a track on a
+ * later slot places it *after* the element that occupied that slot, dropping
+ * it on an earlier slot places it *before* it.
+ */
+export function moveProfileTrackById(
+  store: ProfileStore,
+  profileId: string,
+  movedId: string,
+  targetId: string,
+  afterTarget: boolean,
+): ProfileStore {
+  if (movedId === targetId) return store;
+  const current = [...(store.trackIdsByProfile[profileId] ?? [])];
+  const from = current.indexOf(movedId);
+  if (from < 0) return store;
+  current.splice(from, 1);
+  const target = current.indexOf(targetId);
+  // The target is not a member of this profile's store, so the requested
+  // order cannot be expressed. Leave the persisted order untouched.
+  if (target < 0) return store;
+  current.splice(afterTarget ? target + 1 : target, 0, movedId);
+
+  const next = cloneProfileStore(store);
+  next.trackIdsByProfile[profileId] = current;
+  return next;
+}
+
 
 export function assignTracksToProfile(
   store: ProfileStore,
@@ -243,6 +317,14 @@ export function removeTracksFromProfiles(
       next.favoriteIdsByProfile[profileId] ?? []
     ).filter((trackId) => !ids.has(trackId));
   }
+  // Overrides have absolute precedence on the next reconcile and then force
+  // the track out of every other profile — so a surviving override silently
+  // dragged a re-added track back to its old profile.
+  if (next.userProfileOverrides) {
+    for (const trackId of ids) {
+      delete next.userProfileOverrides[trackId];
+    }
+  }
   return next;
 }
 
@@ -259,6 +341,15 @@ export function removeTracksFromProfile(
   next.favoriteIdsByProfile[profileId] = (
     next.favoriteIdsByProfile[profileId] ?? []
   ).filter((trackId) => !ids.has(trackId));
+  // Clear overrides for the removed ids, exactly like `removeTracksFromProfiles`.
+  // A surviving override wins on the next reconcile, which re-adds the track to
+  // the overridden profile AND strips it from the others — so "remove from this
+  // profile" silently reverted for a track that lived in two profiles.
+  if (next.userProfileOverrides) {
+    for (const trackId of ids) {
+      delete next.userProfileOverrides[trackId];
+    }
+  }
   return next;
 }
 
@@ -315,6 +406,17 @@ export function deleteCustomProfile(
   next.profiles = next.profiles.filter((item) => item.id !== profileId);
   delete next.trackIdsByProfile[profileId];
   delete next.favoriteIdsByProfile[profileId];
+  // Drop overrides that pointed at the deleted profile; leaving them behind
+  // leaked entries forever and made the store grow on every delete/recreate.
+  if (next.userProfileOverrides) {
+    for (const [trackId, targetId] of Object.entries(
+      next.userProfileOverrides,
+    )) {
+      if (targetId === profileId) {
+        delete next.userProfileOverrides[trackId];
+      }
+    }
+  }
   if (next.activeProfileId === profileId) {
     next.activeProfileId = "deep-work";
   }

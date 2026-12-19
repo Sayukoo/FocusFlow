@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import type { RemoteTrackInfo, Track } from "../../types";
+import type { Track } from "../../types";
 
 interface SoundCloudPlayerProps {
   track: Track | null;
@@ -11,7 +11,12 @@ interface SoundCloudPlayerProps {
   onPlaying: (playing: boolean) => void;
   onEnded: () => void;
   onError: (message: string) => void;
-  onTrackChange?: (info: RemoteTrackInfo) => void;
+  // NOTE: no `onTrackChange`. The SoundCloud widget API exposes only
+  // play/pause/finish/seek/timeupdate — it never reports WHICH track is
+  // current, so the prop used to be declared here and then silently dropped by
+  // `RemotePlayer`'s spread. Declaring an unimplementable callback is a trap;
+  // providers that can actually report a track change (YouTube, Spotify)
+  // declare it explicitly.
 }
 
 interface SoundCloudProgressEvent {
@@ -167,6 +172,9 @@ export function SoundCloudPlayer({
     }
     lastSeekTokenRef.current = seekRequest.token;
     widget.seekTo(seekRequest.value * 1000);
+    if (playbackRef.current.playing) {
+      widget.play();
+    }
   }, [seekRequest]);
 
   return (
@@ -217,6 +225,16 @@ function loadSoundCloudApi(): Promise<SoundCloudApi> {
       reject(new Error("Could not load the SoundCloud player."));
     document.head.appendChild(script);
   });
+
+  // Reset a cached rejection so one transient network failure does not break
+  // SoundCloud for the rest of the session (the promise used to stay rejected
+  // forever, so every later track failed instantly with the same error).
+  soundCloudApiPromise.then(
+    () => undefined,
+    () => {
+      soundCloudApiPromise = null;
+    },
+  );
 
   return soundCloudApiPromise;
 }

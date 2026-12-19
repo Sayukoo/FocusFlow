@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   fetchRemotePlaylistTracks,
   findTrackIndex,
@@ -7,6 +7,7 @@ import {
   formatTimerLabel,
   loadPlayerSnapshot,
   loadFavoriteTrackIds,
+  loadRemoteTracks,
   nextTrackIndex,
   parseRemoteLink,
   parseYouTubeVideoId,
@@ -17,6 +18,149 @@ import {
   uniqueFilename,
 } from "./audio";
 import { DEFAULT_TIMER_SETTINGS, type Track } from "../types";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("previousTrackIndex", () => {
+  it("wraps to the LAST track when the current track is not in the queue", () => {
+    // Regression: findTrackIndex returns -1 for a track outside the active
+    // queue, and (-1 - 1 + n) % n resolved to n - 2 — "previous" jumped to the
+    // second-to-last track while "next" correctly went to the first.
+    expect(previousTrackIndex(-1, 3)).toBe(2);
+    expect(previousTrackIndex(-1, 2)).toBe(1);
+    expect(previousTrackIndex(-1, 1)).toBe(0);
+  });
+
+  it("still wraps normally for a valid index", () => {
+    expect(previousTrackIndex(0, 3)).toBe(2);
+    expect(previousTrackIndex(2, 3)).toBe(1);
+  });
+
+  it("returns -1 for an empty queue", () => {
+    expect(previousTrackIndex(0, 0)).toBe(-1);
+  });
+});
+
+describe("loadRemoteTracks", () => {
+  it("never throws when localStorage access is blocked", () => {
+    // Regression: the first two `localStorage.getItem` calls sat OUTSIDE the
+    // try/catch, so a restricted storage context (private mode) threw during
+    // startup and took the whole app down.
+    const getItem = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(() => {
+        throw new DOMException("denied", "SecurityError");
+      });
+    const setItem = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("denied", "SecurityError");
+      });
+
+    expect(() => loadRemoteTracks()).not.toThrow();
+    expect(loadRemoteTracks()).toEqual([]);
+
+    getItem.mockRestore();
+    setItem.mockRestore();
+  });
+
+  it("still reads a stored library when storage works", () => {
+    localStorage.clear();
+    localStorage.setItem(
+      "focusflow.remote-library",
+      JSON.stringify([
+        {
+          id: "youtube:abcdefghijk",
+          title: "Test",
+          filename: "Test",
+          path: "https://youtu.be/abcdefghijk",
+          extension: "youtube",
+          source: "youtube",
+          url: "https://youtu.be/abcdefghijk",
+        },
+      ]),
+    );
+
+    const tracks = loadRemoteTracks();
+    expect(tracks.some((t) => t.id === "youtube:abcdefghijk")).toBe(true);
+  });
+
+  it("persists legacy-only tracks before dropping the legacy key", () => {
+    // Regression (permanent data loss): the migration merged the legacy key
+    // into memory but the write-back was gated on flags that are NOT set for
+    // ordinary legacy tracks, while the legacy key was removed unconditionally.
+    // A track that only ever existed under `focusflow.youtube-library` was
+    // therefore visible for exactly one launch and then gone forever — and
+    // `pruneUnknownTrackIds` also stripped its profile assignment.
+    localStorage.clear();
+
+    const legacyTrack = {
+      id: "youtube:legacyonly1",
+      title: "Legacy only",
+      filename: "Legacy only",
+      path: "https://youtu.be/legacyonly1",
+      extension: "youtube",
+      source: "youtube",
+      url: "https://youtu.be/legacyonly1",
+    };
+    localStorage.setItem(
+      "focusflow.youtube-library",
+      JSON.stringify([legacyTrack]),
+    );
+
+    const firstLaunch = loadRemoteTracks();
+    expect(firstLaunch.some((t) => t.id === legacyTrack.id)).toBe(true);
+
+    // The merged result must now be on disk in the CURRENT key...
+    const persisted = JSON.parse(
+      localStorage.getItem("focusflow.remote-library") ?? "[]",
+    ) as { id: string }[];
+    expect(persisted.some((t) => t.id === legacyTrack.id)).toBe(true);
+
+    // ...and the legacy key is gone.
+    expect(localStorage.getItem("focusflow.youtube-library")).toBeNull();
+
+    // Second launch still has it.
+    const secondLaunch = loadRemoteTracks();
+    expect(secondLaunch.some((t) => t.id === legacyTrack.id)).toBe(true);
+  });
+
+  it("does not resurrect a deleted legacy track on the next launch", () => {
+    // The other side of the migration: once the legacy key is dropped, a track
+    // the user deleted must stay deleted.
+    localStorage.clear();
+    localStorage.setItem(
+      "focusflow.youtube-library",
+      JSON.stringify([
+        {
+          id: "youtube:keepme1234",
+          title: "Keep",
+          filename: "Keep",
+          path: "https://youtu.be/keepme1234",
+          extension: "youtube",
+          source: "youtube",
+          url: "https://youtu.be/keepme1234",
+        },
+      ]),
+    );
+
+    loadRemoteTracks();
+    const afterMigration = JSON.parse(
+      localStorage.getItem("focusflow.remote-library") ?? "[]",
+    ) as { id: string }[];
+
+    // Simulate the user's delete through the current key only.
+    localStorage.setItem(
+      "focusflow.remote-library",
+      JSON.stringify(afterMigration.filter((t) => t.id !== "youtube:keepme1234")),
+    );
+
+    const afterDelete = loadRemoteTracks();
+    expect(afterDelete.some((t) => t.id === "youtube:keepme1234")).toBe(false);
+  });
+});
 
 describe("formatClock", () => {
   it("formats minutes and seconds", () => {
@@ -260,19 +404,100 @@ describe("timer snapshot persistence", () => {
       durationPreset: 25,
       timerSettings,
       playbackRate: 1.3,
+      repeatEnabled: true,
     });
 
     const snapshot = loadPlayerSnapshot();
     expect(snapshot.timerSettings).toEqual(timerSettings);
     expect(snapshot.playbackRate).toBe(1.3);
+    expect(snapshot.repeatEnabled).toBe(true);
   });
 });
 
 describe("fetchRemotePlaylistTracks", () => {
+  it("imports Spotify album entries with valid playback URLs from a localized embed link", async () => {
+    const album = "4aawyAB9vmqN3uQ7FjRGTy";
+    const track = "6OmhkSOpvYBokMKQxpIGx2";
+    const episode = "7makk4oTQel546B0PZlDM5";
+    const entity = {
+      title: "Przykład",
+      trackList: [
+        { uri: `spotify:track:${track}`, title: "Utwór" },
+        { uid: "row-id", title: "Niedostępny wpis" },
+        { uri: `spotify:episode:${episode}`, title: "Odcinek" },
+      ],
+    };
+    const payload = { props: { pageProps: { state: { data: { entity } } } } };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(`<script type="application/json" id="__NEXT_DATA__">${JSON.stringify(payload)}</script>`),
+    );
+    const parsed = parseRemoteLink(`https://open.spotify.com/intl-pl/embed/album/${album}?si=tracking`);
+    expect(parsed?.url).toBe(`https://open.spotify.com/album/${album}`);
+    expect(parseRemoteLink(`spotify:album:${album}`)).toEqual(parsed);
+    if (!parsed) throw new Error("Expected parsed album link");
+
+    const entries = await fetchRemotePlaylistTracks(parsed);
+
+    expect(fetchSpy).toHaveBeenCalledWith(`https://open.spotify.com/embed/album/${album}`, expect.any(Object));
+    expect(entries.map(({ url, playlistId }) => [url, playlistId])).toEqual([
+      [`https://open.spotify.com/track/${track}`, album],
+      [`https://open.spotify.com/episode/${episode}`, album],
+    ]);
+  });
+
   it("returns empty array for non-playlist links", async () => {
     const parsed = parseRemoteLink("https://soundcloud.com/artist/track");
     if (!parsed) throw new Error("Expected parsed link");
-    const tracks = await fetchRemotePlaylistTracks("https://soundcloud.com/artist/track", parsed);
+    const tracks = await fetchRemotePlaylistTracks(parsed);
     expect(tracks).toEqual([]);
+  });
+
+  it("extracts multiple videos from YouTube's lockup playlist payload", async () => {
+    const lockup = (videoId: string, title: string) => ({
+      lockupViewModel: {
+        contentId: videoId,
+        contentType: "LOCKUP_CONTENT_TYPE_VIDEO",
+        metadata: {
+          lockupMetadataViewModel: {
+            title: { content: title },
+          },
+        },
+        rendererContext: {
+          accessibilityContext: {
+            label: `${title} 4 minutes`,
+          },
+        },
+      },
+    });
+    const html = `<script>var ytInitialData = ${JSON.stringify({
+      contents: {
+        playlist: [
+          lockup("vWjl07A3rZg", "First song"),
+          lockup("ekr2nIex040", "Second song"),
+        ],
+      },
+    })};</script>`;
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(html));
+    const url =
+      "https://www.youtube.com/playlist?list=PL_REGRESSION_123";
+    const parsed = parseRemoteLink(url);
+    if (!parsed) throw new Error("Expected parsed playlist link");
+
+    const tracks = await fetchRemotePlaylistTracks(parsed);
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      url,
+      expect.objectContaining({ headers: expect.any(Object) }),
+    );
+    expect(tracks).toHaveLength(2);
+    expect(tracks.map((track) => track.title)).toEqual([
+      "First song",
+      "Second song",
+    ]);
+    expect(
+      tracks.every((track) => track.playlistId === "PL_REGRESSION_123"),
+    ).toBe(true);
   });
 });

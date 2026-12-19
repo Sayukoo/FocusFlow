@@ -7,6 +7,7 @@ import {
   saveDailyGoalMinutes,
   type FocusAnalyticsStore,
 } from "../../../lib/analytics";
+import { useTodayDate } from "../../../hooks/useTodayDate";
 import type { FocusAnalyticsSummary } from "../../settings/ProfilePicker";
 import { Icon } from "../Icon";
 import { KaTeXTooltip } from "../KaTeXTooltip";
@@ -24,17 +25,24 @@ export function MobileMenuAnalytics({
     loadDailyGoalMinutes(),
   );
 
+  const today = useTodayDate();
   const weeklyStats = useMemo(() => {
     if (!analyticsStore) return null;
-    return getWeeklyFocusStats(analyticsStore);
-  }, [analyticsStore]);
+    return getWeeklyFocusStats(analyticsStore, today);
+  }, [analyticsStore, today]);
 
   const handleSelectGoalMins = (mins: number) => {
     setDailyGoalMins(mins);
     saveDailyGoalMinutes(mins);
   };
 
-  const todaySeconds = analyticsSummary?.todaySeconds ?? 0;
+  // Derive "today" from the same source as the chart. Reading the chart from
+  // `analyticsStore` but the badge/progress from `analyticsSummary` meant the
+  // two could disagree (bar chart non-zero, badge reading 0m / 0%).
+  const todaySeconds =
+    weeklyStats?.days.find((day) => day.isToday)?.focusTimeSeconds ??
+    analyticsSummary?.todaySeconds ??
+    0;
   const targetSeconds = dailyGoalMins * 60;
   const goalProgressPercent = Math.min(
     100,

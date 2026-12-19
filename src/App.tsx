@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FocusPlayer } from "./components";
 import { useAudioLibrary } from "./hooks/useAudioLibrary";
 import { ensureWindowsAutostart } from "./lib/autostart";
 import {
+  isWindowPinAvailable,
   restoreWindowPin,
   setWindowPinned as setNativeWindowPinned,
 } from "./lib/window";
@@ -10,7 +11,20 @@ import "./styles.css";
 
 function App() {
   const player = useAudioLibrary();
-  const [windowPinned, setWindowPinnedState] = useState(true);
+  /**
+   * Seed with "is pinning even possible here", read synchronously.
+   *
+   * Pinning is the DEFAULT in the desktop shell: every launch parks the window
+   * in the top-right corner as a 360x420 always-on-top widget. The async native
+   * restore cannot be awaited before the first render, so seeding from the
+   * persisted preference made a returning user see one frame of the full player
+   * (or a full-size window with the chrome-less pinned layout) before the window
+   * shrank and flew to the corner.
+   *
+   * In a browser there is no native window, so the flag is seeded `false` and
+   * the pinned layout never renders.
+   */
+  const [windowPinned, setWindowPinnedState] = useState(isWindowPinAvailable);
 
   useEffect(() => {
     void ensureWindowsAutostart().catch(() => {
@@ -19,10 +33,23 @@ function App() {
     });
   }, []);
 
+  /**
+   * Ref-guarded native pin state.
+   *
+   * `restoreWindowPin()` is async, so its result can land AFTER the user has
+   * already toggled the pin. Unconditionally applying it then made the UI snap
+   * back to a state the user had just changed (e.g. they unpinned, and the
+   * startup restore finished and re-pinned the layout behind their back). The
+   * user intent wins: once any toggle happens, the startup restore is
+   * superseded.
+   */
+  const windowPinIntentRef = useRef(false);
+
   useEffect(() => {
     let active = true;
     void restoreWindowPin().then((pinned) => {
-      if (active) setWindowPinnedState(pinned);
+      if (!active || windowPinIntentRef.current) return;
+      setWindowPinnedState(pinned);
     });
 
     return () => {
@@ -32,6 +59,7 @@ function App() {
 
   const handleSetWindowPinned = useCallback(
     async (pinned: boolean) => {
+      windowPinIntentRef.current = true;
       try {
         await setNativeWindowPinned(pinned);
         setWindowPinnedState(pinned);
@@ -42,6 +70,25 @@ function App() {
     [player.setError],
   );
 
+  /**
+   * Every player action below is async but is wired to a synchronous prop
+   * (`onClick`, a keyboard shortcut, a `void` expression), so a rejection had
+   * nowhere to go and surfaced as an unhandled promise rejection. Route them
+   * all through one guard that reports via the error toast instead.
+   */
+  const setPlayerError = player.setError;
+  const runSafely = useCallback(
+    (result: Promise<unknown> | void | undefined) => {
+      if (!result || typeof (result as Promise<unknown>).catch !== "function") {
+        return;
+      }
+      void (result as Promise<unknown>).catch((error: unknown) => {
+        setPlayerError(error instanceof Error ? error.message : String(error));
+      });
+    },
+    [setPlayerError],
+  );
+
   // PERF: stable identities so memoized children of FocusPlayer can actually
   // skip re-renders while progress/timer ticks stream through the app.
   const handleCloseHub = useCallback(
@@ -49,16 +96,16 @@ function App() {
     [player.setHubOpen],
   );
   const handleSelectProfile = useCallback(
-    (profileId: string) => void player.switchProfile(profileId),
-    [player.switchProfile],
+    (profileId: string) => runSafely(player.switchProfile(profileId)),
+    [player.switchProfile, runSafely],
   );
   const handleCreateProfile = useCallback(
-    (name: string) => void player.createProfile(name),
-    [player.createProfile],
+    (name: string) => runSafely(player.createProfile(name)),
+    [player.createProfile, runSafely],
   );
   const handleDeleteProfile = useCallback(
-    (profileId: string) => void player.deleteProfile(profileId),
-    [player.deleteProfile],
+    (profileId: string) => runSafely(player.deleteProfile(profileId)),
+    [player.deleteProfile, runSafely],
   );
   const handleUserAboutMeChange = useCallback(
     (userAboutMe: string) =>
@@ -69,16 +116,16 @@ function App() {
     [player.timerSettings, player.updateTimerSettings],
   );
   const handleImport = useCallback(
-    () => void player.importTracks(),
-    [player.importTracks],
+    () => runSafely(player.importTracks()),
+    [player.importTracks, runSafely],
   );
   const handleAddLink = useCallback(
-    (url: string) => void player.addRemoteLink(url),
-    [player.addRemoteLink],
+    (url: string) => runSafely(player.addRemoteLink(url)),
+    [player.addRemoteLink, runSafely],
   );
   const handleDropFiles = useCallback(
-    (files: File[]) => void player.importDroppedFiles(files),
-    [player.importDroppedFiles],
+    (files: File[]) => runSafely(player.importDroppedFiles(files)),
+    [player.importDroppedFiles, runSafely],
   );
   const handleRemoteTime = useCallback(
     (time: number) => player.onRemoteTime(time),
@@ -111,34 +158,38 @@ function App() {
     });
   }, [player.refresh, player.setError]);
   const handleOpenFolder = useCallback(
-    () => void player.openMusicFolder(),
-    [player.openMusicFolder],
+    () => runSafely(player.openMusicFolder()),
+    [player.openMusicFolder, runSafely],
   );
   const handleSelectTrack = useCallback(
     (trackId: string, autoplay?: boolean) =>
-      void player.selectTrack(trackId, autoplay),
-    [player.selectTrack],
+      runSafely(player.selectTrack(trackId, autoplay)),
+    [player.selectTrack, runSafely],
   );
   const handleRemoveTrack = useCallback(
     (track: Parameters<typeof player.removeTrack>[0]) =>
-      void player.removeTrack(track),
-    [player.removeTrack],
+      runSafely(player.removeTrack(track)),
+    [player.removeTrack, runSafely],
   );
   const handleSetFavoritesOnly = useCallback(
     (enabled: boolean) => player.setFavoritesOnly(enabled),
     [player.setFavoritesOnly],
   );
   const handleTogglePlay = useCallback(
-    () => void player.togglePlay(),
-    [player.togglePlay],
+    () => runSafely(player.togglePlay()),
+    [player.togglePlay, runSafely],
   );
   const handleNext = useCallback(
-    () => void player.playNext(),
-    [player.playNext],
+    () => runSafely(player.playNext()),
+    [player.playNext, runSafely],
   );
   const handlePrevious = useCallback(
-    () => void player.playPrevious(),
-    [player.playPrevious],
+    () => runSafely(player.playPrevious()),
+    [player.playPrevious, runSafely],
+  );
+  const handleToggleRepeat = useCallback(
+    () => player.toggleRepeat(),
+    [player.toggleRepeat],
   );
   const handleToggleShuffle = useCallback(
     () => player.toggleShuffle(),
@@ -179,8 +230,8 @@ function App() {
     [player.updateTimerSettings],
   );
   const handleClearError = useCallback(
-    () => player.setError(null),
-    [player.setError],
+    () => player.clearError(),
+    [player.clearError],
   );
   const handleReorderTracks = useCallback(
     (sourceIndex: number, destinationIndex: number) =>
@@ -189,8 +240,8 @@ function App() {
   );
   const handleMoveTrackToProfile = useCallback(
     (trackId: string, targetProfileId: string) =>
-      void player.moveTrackToProfile(trackId, targetProfileId),
-    [player.moveTrackToProfile],
+      runSafely(player.moveTrackToProfile(trackId, targetProfileId)),
+    [player.moveTrackToProfile, runSafely],
   );
 
   if (!player.ready) {
@@ -219,6 +270,7 @@ function App() {
       progress={player.progress}
       duration={player.duration}
       timerLabel={player.timerLabel}
+      isTimerFinalMinute={player.isTimerFinalMinute}
       currentPhase={player.currentPhase}
       mode={player.mode}
       timerSettings={player.timerSettings}
@@ -254,6 +306,8 @@ function App() {
       onPrevious={handlePrevious}
       shuffleEnabled={player.shuffleEnabled}
       onToggleShuffle={handleToggleShuffle}
+      repeatEnabled={player.repeatEnabled}
+      onToggleRepeat={handleToggleRepeat}
       onSeek={handleSeek}
       onVolume={handleVolume}
       playbackRate={player.playbackRate}

@@ -39,10 +39,16 @@ export const ProfilePicker = memo(function ProfilePicker({
 }: ProfilePickerProps) {
   const [name, setName] = useState("");
   const [draftAboutMe, setDraftAboutMe] = useState(userAboutMe ?? "");
+  const aboutMeFieldRef = useRef<HTMLTextAreaElement | null>(null);
   const [justSaved, setJustSaved] = useState(false);
   const savedTimer = useRef<number | null>(null);
   useEffect(() => {
-    setDraftAboutMe(userAboutMe ?? "");
+    const next = userAboutMe ?? "";
+    // Never destroy text the user is in the middle of writing — see the same
+    // guard in MusicLibrary. This field shares `timerSettings.userAboutMe`
+    // with the Timer Settings dialog, which can be open on top of the hub.
+    if (document.activeElement === aboutMeFieldRef.current) return;
+    setDraftAboutMe(next);
   }, [userAboutMe]);
   useEffect(() => {
     return () => {
@@ -51,11 +57,23 @@ export const ProfilePicker = memo(function ProfilePicker({
   }, []);
   if (!open) return null;
 
-  const handleCreate = (event: FormEvent<HTMLFormElement>) => {
+  const handleCreate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!name.trim()) return;
-    void onCreate(name.trim());
-    setName("");
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    try {
+      await onCreate(trimmed);
+      setName("");
+    } catch {
+      // Keep the draft so a failure never costs the user their typing.
+      //
+      // Note this is defence in depth, not a fix for an observed bug: today
+      // `createProfile` is synchronous, `addCustomProfile` cannot reject (the
+      // id is random, so duplicates are allowed) and `saveProfileStore` swallows
+      // storage errors — so nothing can actually reject here yet. `onCreate` is
+      // typed `void | Promise<void>`, and awaiting means this stays correct if
+      // that ever becomes genuinely async and fallible.
+    }
   };
 
   const handleSaveAboutMe = () => {
@@ -97,7 +115,12 @@ export const ProfilePicker = memo(function ProfilePicker({
         </div>
       )}
 
-      <div className="profile-options" role="listbox" aria-label="Profiles">
+      {/* A group of mutually-exclusive toggle buttons, NOT a listbox. Each row
+          is a wrapper `<div>` (it also hosts the delete button), so the
+          `role="option"` used to sit one level below the `role="listbox"` and
+          the listbox was announced as EMPTY. A listbox would also have required
+          arrow-key navigation, which was never implemented. */}
+      <div className="profile-options" role="group" aria-label="Profiles">
         {profiles.map((profile) => {
           const active = profile.id === activeProfileId;
           return (
@@ -108,8 +131,7 @@ export const ProfilePicker = memo(function ProfilePicker({
               <button
                 type="button"
                 className="profile-option-select"
-                role="option"
-                aria-selected={active}
+                aria-pressed={active}
                 onClick={() => void onSelect(profile.id)}
               >
                 <span
@@ -164,6 +186,7 @@ export const ProfilePicker = memo(function ProfilePicker({
           </div>
           <div className="profile-about-me-wrap">
             <textarea
+              ref={aboutMeFieldRef}
               rows={5}
               maxLength={4000}
               placeholder="Opisz swój kontekst, rolę, preferencje lub nuanse (np. 'Jestem psychologiem, miewam lęk przed oceną, lubię małe kroki...')"

@@ -62,9 +62,13 @@ export const GeminiApiKeySection = memo(function GeminiApiKeySection({
   const handleSave = () => {
     const trimmed = apiKeyDraft.trim();
     saveStoredGeminiApiKey(trimmed);
-    setIsConfigured(Boolean(trimmed));
+    // Verify the write actually landed: saveStoredGeminiApiKey swallows
+    // storage errors, and reporting "saved" for a key that was never stored
+    // (private mode / quota) leaves the user with a broken AI setup.
+    const persisted = getStoredGeminiApiKey() === trimmed;
+    setIsConfigured(persisted && hasGeminiConfiguration());
     onKeyChange?.(trimmed);
-    setJustSaved(true);
+    setJustSaved(persisted);
     if (savedTimer.current !== null) window.clearTimeout(savedTimer.current);
     savedTimer.current = window.setTimeout(() => setJustSaved(false), 2000);
     // Po zapisie wróć do formy ikonki.
@@ -83,7 +87,11 @@ export const GeminiApiKeySection = memo(function GeminiApiKeySection({
     if (event.key === "Enter") {
       event.preventDefault();
       handleSave();
-    } else if (event.key === "Escape" && isConfigured) {
+    } else if (event.key === "Escape") {
+      // Collapse this field only — never let the Escape bubble up and close
+      // the whole settings dialog (losing every other unsaved change).
+      event.preventDefault();
+      event.stopPropagation();
       setExpanded(false);
     }
   };
@@ -154,6 +162,7 @@ export const GeminiApiKeySection = memo(function GeminiApiKeySection({
               aria-label="Klucz API Gemini"
               autoComplete="off"
               spellCheck={false}
+              maxLength={200}
               onChange={(e) => setApiKeyDraft(e.target.value)}
               onKeyDown={handleKeyDown}
             />

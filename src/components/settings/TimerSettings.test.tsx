@@ -10,7 +10,7 @@ function intervalSettings(): TimerSettingsState {
     durationMinutes: 25,
     workDurationMinutes: 25,
     breakDurationMinutes: 5,
-    goal: "Outline the report",
+    goal: "Outline the project report",
   };
 }
 
@@ -28,7 +28,7 @@ describe("TimerSettings", () => {
           ...DEFAULT_TIMER_SETTINGS,
           kind: "timer",
           durationMinutes: 45,
-          goal: "Write the outline",
+          goal: "Write the project outline",
         }}
         onClose={vi.fn()}
         onChange={vi.fn()}
@@ -89,7 +89,7 @@ describe("TimerSettings", () => {
           ...DEFAULT_TIMER_SETTINGS,
           kind: "timer",
           durationMinutes: 45,
-          goal: "Write the outline",
+          goal: "Write the project outline",
         }}
         onClose={vi.fn()}
         onChange={onChange}
@@ -158,7 +158,7 @@ describe("TimerSettings", () => {
 
     const goalInput = screen.getByRole("textbox", { name: "Work goal" });
     fireEvent.change(goalInput, {
-      target: { value: "Finish the outline" },
+      target: { value: "Finish the project outline" },
     });
     fireEvent.blur(goalInput);
     fireEvent.click(screen.getByRole("button", { name: "Apply timer settings" }));
@@ -166,7 +166,7 @@ describe("TimerSettings", () => {
       ...settings,
       durationMinutes: 40,
       workDurationMinutes: 40,
-      goal: "Finish the outline",
+      goal: "Finish the project outline",
     });
   });
 
@@ -192,7 +192,7 @@ describe("TimerSettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Apply timer settings" }));
 
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "Enter a goal before choosing a finite timer.",
+      "Wpisz cel — minimum 20 znaków.",
     );
     expect(screen.getByRole("textbox", { name: "Work goal" })).toHaveAttribute(
       "aria-invalid",
@@ -235,10 +235,12 @@ describe("TimerSettings", () => {
       />,
     );
 
-    const goalInput = screen.getByRole("textbox", { name: "Finite goal" });
+    const goalInput = screen.getByRole("textbox", {
+      name: "Goal without a time limit",
+    });
     fireEvent.change(goalInput, { target: { value: "Plan the first chapter" } });
     fireEvent.blur(goalInput);
-    fireEvent.click(screen.getByRole("tab", { name: "Timer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Timer" }));
     expect(onChange).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Apply timer settings" }));
 
@@ -279,7 +281,7 @@ describe("TimerSettings", () => {
       ...DEFAULT_TIMER_SETTINGS,
       kind: "timer" as const,
       durationMinutes: 45,
-      goal: "Outline the report",
+      goal: "Outline the project report",
       miniGoals: [
         {
           id: "mini-goal-1",
@@ -303,13 +305,13 @@ describe("TimerSettings", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: "Intervals" }));
+    fireEvent.click(screen.getByRole("button", { name: "Intervals" }));
     fireEvent.click(screen.getByRole("button", { name: "Apply timer settings" }));
 
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: "intervals",
-        goal: "Outline the report",
+        goal: "Outline the project report",
         miniGoals: settings.miniGoals,
         workDurationMinutes: 45,
         breakDurationMinutes: 5,
@@ -350,5 +352,82 @@ describe("TimerSettings", () => {
       workDurationMinutes: 40,
       miniGoals: settings.miniGoals,
     });
+  });
+
+  it("honours an explicit switch to Infinite even when a goal is already set", () => {
+    // Regression: `handleApply` promotes an infinite draft that has goal text
+    // to a 25/5 session. That heuristic used to be sound only because
+    // `chooseKind("infinite")` cleared the goal field; once switching became
+    // non-destructive the two interacted and infinite mode became
+    // unreachable — the kind selector snapped back to Interwały on Apply and
+    // the only escape was manually blanking the goal by hand.
+    const onChange = vi.fn();
+    const settings = {
+      ...intervalSettings(),
+      miniGoals: [
+        { id: "mini-goal-1", text: "Open the document", completed: false },
+      ],
+    };
+
+    render(
+      <TimerSettings
+        open
+        settings={settings}
+        onClose={vi.fn()}
+        onChange={onChange}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Infinite" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply timer settings" }));
+
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "infinite",
+        // The goal and subtasks survive the switch — that was the whole point
+        // of making it non-destructive.
+        goal: "Outline the project report",
+        miniGoals: settings.miniGoals,
+      }),
+    );
+  });
+
+  it("still promotes a goal typed in infinite mode when no tab was touched", () => {
+    // The heuristic itself is deliberate: a user who opens the dialog in
+    // infinite mode, types a goal and hits Apply without touching the tabs
+    // gets a finite 25/5 session. Only an EXPLICIT tab click opts out.
+    const onChange = vi.fn();
+    const settings = {
+      ...DEFAULT_TIMER_SETTINGS,
+      kind: "infinite" as const,
+      durationMinutes: null,
+      goal: "",
+    };
+
+    render(
+      <TimerSettings
+        open
+        settings={settings}
+        onClose={vi.fn()}
+        onChange={onChange}
+      />,
+    );
+
+    const goalInput = screen.getByRole("textbox", {
+      name: "Goal without a time limit",
+    });
+    fireEvent.change(goalInput, { target: { value: "Plan the first chapter" } });
+    fireEvent.blur(goalInput);
+    fireEvent.click(screen.getByRole("button", { name: "Apply timer settings" }));
+
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "intervals",
+        durationMinutes: 25,
+        workDurationMinutes: 25,
+        breakDurationMinutes: 5,
+        goal: "Plan the first chapter",
+      }),
+    );
   });
 });

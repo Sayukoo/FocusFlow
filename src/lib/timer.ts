@@ -6,8 +6,19 @@ import {
 } from "../types";
 
 const MAX_TIMER_MINUTES = 24 * 60;
-const MAX_GOAL_LENGTH = 300;
-const MAX_MINI_GOALS = 5;
+export const MAX_GOAL_LENGTH = 300;
+export const MIN_GOAL_LENGTH = 20;
+/** Per-item cap, mirroring the 160 chars Gemini generates/truncates to. */
+export const MAX_MINI_GOAL_TEXT = 160;
+/**
+ * Must stay >= DEFAULT_BREAK_MINI_GOALS.length, otherwise the normalizer
+ * silently truncates the shipped break routine the first time a user ticks
+ * any one of its items.
+ */
+export const MAX_MINI_GOALS = 6;
+
+/** Max entries in the app-lock allow list (mirrored by normalizeAllowedApps). */
+export const MAX_ALLOWED_APPS = 25;
 
 export interface TimerClock {
   elapsedMs: number;
@@ -64,6 +75,9 @@ export function elapsedSecondsFromMs(elapsedMs: number): number {
   return Math.floor(Math.max(0, elapsedMs) / 1000);
 }
 
+/**
+ * Single-line fields: collapse all whitespace runs (incl. newlines) to a space.
+ */
 export function normalizeGoal(value: unknown): string {
   if (typeof value !== "string") return "";
   return value
@@ -72,28 +86,76 @@ export function normalizeGoal(value: unknown): string {
     .slice(0, MAX_GOAL_LENGTH);
 }
 
+/**
+ * Multi-line field ("About me" textarea): PRESERVE paragraph structure.
+ * Collapsing `\n` into spaces used to reformat the user's text under the
+ * cursor on every save, and made the character counter jump.
+ */
 export function normalizeUserAboutMe(value: unknown): string {
   if (typeof value !== "string") return "";
   return value
-    .replace(/\s+/g, " ")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
     .trim()
     .slice(0, 4000);
 }
 
 export function normalizeMiniGoalText(value: unknown): string {
   if (typeof value !== "string") return "";
-  return value.replace(/\s+/g, " ").trim();
+  return value
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_MINI_GOAL_TEXT);
 }
 
 export function createMiniGoals(values: readonly string[]): MiniGoal[] {
   return normalizeMiniGoals(values);
 }
 
+/**
+ * Id prefix marking sub-goals produced by the Gemini "break down subtask"
+ * action. It is what lets a re-breakdown replace only the machine-generated
+ * tail while leaving hand-written sub-goals intact, and what lets a session
+ * reset drop the previous session's breakdown instead of showing it as this
+ * session's plan.
+ */
+export const AI_SUBGOAL_ID_PREFIX = "ai-";
+
+export function isAiSubGoalId(id: string): boolean {
+  return id.startsWith(AI_SUBGOAL_ID_PREFIX);
+}
+
+/**
+ * Clears completion for a fresh session.
+ *
+ * Also drops AI-generated sub-goals: they described the *previous* session's
+ * plan, and `resetMiniGoalProgress` used to preserve them verbatim — so after
+ * a reset the user was still looking at the last breakdown, and the next
+ * "break down" pass treated it as the replaceable tail. Hand-written
+ * sub-goals survive, which is the whole point of the reset.
+ */
 export function resetMiniGoalProgress(miniGoals: readonly MiniGoal[]): MiniGoal[] {
-  return miniGoals.map((miniGoal) => ({
-    ...miniGoal,
-    completed: false,
-  }));
+  return miniGoals.map((miniGoal) => {
+    const keptSubGoals = miniGoal.subGoals?.filter(
+      (subGoal) => !isAiSubGoalId(subGoal.id),
+    );
+    return {
+      ...miniGoal,
+      completed: false,
+      ...(miniGoal.subGoals
+        ? {
+            // A retained hand-written sub-goal is unchecked too: leaving it
+            // ticked while its parent resets to unticked is incoherent.
+            subGoals:
+              keptSubGoals && keptSubGoals.length > 0
+                ? keptSubGoals.map((subGoal) => ({ ...subGoal, completed: false }))
+                : undefined,
+          }
+        : {}),
+    };
+  });
 }
 
 export const DEFAULT_BREAK_MINI_GOALS: MiniGoal[] = [
@@ -149,20 +211,32 @@ export function normalizeTimerSettings(value: unknown): TimerSettings {
     durationMinutes,
     workDurationMinutes,
     breakDurationMinutes,
-    goal: kind === "infinite" ? "" : goal,
+    // NOTE: the goal and mini-goals are deliberately PRESERVED for every kind,
+    // including "infinite". Wiping them here meant that merely switching the
+    // timer mode to Infinite permanently destroyed the user's work goal and
+    // every subtask, with no way to recover them. Callers that need an
+    // untargeted session simply pass an empty goal; infinite mode is already
+    // excluded from analytics by isFocusAnalyticsEligible().
+    goal,
     userAboutMe,
-    miniGoals: kind === "infinite" ? [] : normalizeMiniGoals(candidate.miniGoals),
+    miniGoals: normalizeMiniGoals(candidate.miniGoals),
     breakMiniGoals: normalizeMiniGoals(candidate.breakMiniGoals),
     phaseSoundEnabled:
       typeof candidate.phaseSoundEnabled === "boolean"
         ? candidate.phaseSoundEnabled
         : DEFAULT_TIMER_SETTINGS.phaseSoundEnabled,
     phaseVoiceEnabled:
+      // Respect an explicit opt-out. The old expression OR-ed in
+      // `voicePack === "system"`, which silently turned voice cues back ON
+      // for anyone who had explicitly disabled them.
       typeof candidate.phaseVoiceEnabled === "boolean"
-        ? candidate.phaseVoiceEnabled || candidate.voicePack === "system"
+        ? candidate.phaseVoiceEnabled
         : DEFAULT_TIMER_SETTINGS.phaseVoiceEnabled,
     voicePack:
-      candidate.voicePack === "calm-female"
+      // "system" is a legacy value meaning "use speech synthesis"; it is no
+      // longer offered in the UI, so it is mapped to the default pack instead
+      // of being rejected outright.
+      candidate.voicePack === "calm-female" || candidate.voicePack === "system"
         ? candidate.voicePack
         : DEFAULT_TIMER_SETTINGS.voicePack,
     discordRpcEnabled:
@@ -176,8 +250,6 @@ export function normalizeTimerSettings(value: unknown): TimerSettings {
     allowedApps: normalizeAllowedApps(candidate.allowedApps),
   };
 }
-
-const MAX_ALLOWED_APPS = 25;
 
 function normalizeAllowedApps(value: unknown): string[] {
   if (!Array.isArray(value)) return [];

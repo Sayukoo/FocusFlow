@@ -1,4 +1,5 @@
 import { memo, useState, type DragEvent } from "react";
+import { parseRemoteLink } from "../../lib/audio";
 import { Icon } from "../ui/Icon";
 
 interface LibraryDropzoneProps {
@@ -16,6 +17,7 @@ export const LibraryDropzone = memo(function LibraryDropzone({
 }: LibraryDropzoneProps) {
   const [dragActive, setDragActive] = useState(false);
   const [linkValue, setLinkValue] = useState("");
+  const [linkError, setLinkError] = useState("");
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -34,9 +36,33 @@ export const LibraryDropzone = memo(function LibraryDropzone({
   };
 
   const submitLink = (value: string) => {
-    const url = value.trim();
+    // A multi-line clipboard payload ("url1\nurl2") must not be submitted as
+    // one bogus link — take the first non-empty line.
+    const url = value
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => line.length > 0);
     if (!url || busy) return;
+
+    // `type="url"` validation never runs (there is no <form>), so validate
+    // explicitly: a bare word like "hello world" is not a link.
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`;
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(withScheme);
+    } catch {
+      parsed = null;
+    }
+    const isSpotifyUri = url.startsWith("spotify:") && parseRemoteLink(url)?.provider === "spotify";
+    if (!isSpotifyUri && (!parsed || !parsed.hostname.includes("."))) {
+      setLinkError("To nie jest poprawny adres URL.");
+      return;
+    }
+
+    setLinkError("");
     onAddLink(url);
+    // Only clear once the value is known to be a well-formed link. Clearing on
+    // failure (the old behaviour) made a bad link impossible to retry.
     setLinkValue("");
   };
 
@@ -58,8 +84,13 @@ export const LibraryDropzone = memo(function LibraryDropzone({
         value={linkValue}
         placeholder="Paste a music link"
         aria-label="Paste a YouTube, Spotify, SoundCloud or TikTok link"
+        aria-invalid={linkError ? true : undefined}
+        aria-describedby={linkError ? "dropzone-link-error" : undefined}
         disabled={busy}
-        onChange={(event) => setLinkValue(event.target.value)}
+        onChange={(event) => {
+          setLinkValue(event.target.value);
+          if (linkError) setLinkError("");
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             event.preventDefault();
@@ -73,6 +104,11 @@ export const LibraryDropzone = memo(function LibraryDropzone({
           submitLink(pasted);
         }}
       />
+      {linkError ? (
+        <p className="dropzone-link-error" id="dropzone-link-error" role="alert">
+          {linkError}
+        </p>
+      ) : null}
       <button
         type="button"
         className="upload-button"

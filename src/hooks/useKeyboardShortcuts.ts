@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { isTextEntryTarget, shouldIgnoreEscape } from "../lib/dom";
 
 interface KeyboardShortcutsOptions {
   onTogglePlay?: () => void;
@@ -11,6 +12,7 @@ interface KeyboardShortcutsOptions {
   onSpeedUp?: () => void;
   onSpeedDown?: () => void;
   onToggleShuffle?: () => void;
+  onToggleRepeat?: () => void;
   onEscape?: () => void;
   disabled?: boolean;
 }
@@ -26,12 +28,16 @@ export function useKeyboardShortcuts({
   onSpeedUp,
   onSpeedDown,
   onToggleShuffle,
+  onToggleRepeat,
   onEscape,
   disabled = false,
 }: KeyboardShortcutsOptions): void {
   // PERF: handlers get fresh identities on every parent render (the timer
   // re-renders once per second). Keeping them in a ref lets the keydown
   // listener subscribe exactly once instead of churning every tick.
+  // The ref is synced in an effect, not during render: a render React may
+  // discard (StrictMode double-invoke, interrupted transitions) would
+  // otherwise install handlers closing over abandoned props.
   const handlersRef = useRef({
     onTogglePlay,
     onNext,
@@ -43,21 +49,26 @@ export function useKeyboardShortcuts({
     onSpeedUp,
     onSpeedDown,
     onToggleShuffle,
+  onToggleRepeat,
     onEscape,
   });
-  handlersRef.current = {
-    onTogglePlay,
-    onNext,
-    onPrevious,
-    onToggleLibrary,
-    onToggleTimer,
-    onToggleProfile,
-    onToggleShortcuts,
-    onSpeedUp,
-    onSpeedDown,
-    onToggleShuffle,
-    onEscape,
-  };
+
+  useEffect(() => {
+    handlersRef.current = {
+      onTogglePlay,
+      onNext,
+      onPrevious,
+      onToggleLibrary,
+      onToggleTimer,
+      onToggleProfile,
+      onToggleShortcuts,
+      onSpeedUp,
+      onSpeedDown,
+      onToggleShuffle,
+  onToggleRepeat,
+      onEscape,
+    };
+  });
 
   useEffect(() => {
     if (disabled) return;
@@ -74,31 +85,27 @@ export function useKeyboardShortcuts({
         onSpeedUp,
         onSpeedDown,
         onToggleShuffle,
+  onToggleRepeat,
         onEscape,
       } = handlersRef.current;
       const target = event.target as HTMLElement | null;
-      const isInput =
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable);
+      const isInput = isTextEntryTarget(target);
 
-      // Handle Escape anywhere
+      // Escape is handled BEFORE the input guard on purpose: the focused
+      // field usually swallows it (stopPropagation) to cancel an edit, and
+      // only when it does not should the global handler close the topmost
+      // layer. Without this, pressing Escape inside a text field both
+      // cancelled the edit and closed the whole settings panel.
       if (event.key === "Escape") {
+        if (shouldIgnoreEscape(event)) return;
         if (onEscape) {
           event.preventDefault();
           onEscape();
-          return;
         }
-      }
-
-      // Handle Ctrl/Cmd + M anywhere for AI breakdown shortcut
-      if ((event.ctrlKey || event.metaKey) && (event.key === "m" || event.key === "M")) {
-        // Can be handled by specific components or registered
         return;
       }
 
-      // Ignore standard hotkeys if user is actively typing in an input
+      // Never steal plain letter/number shortcuts from a focused field.
       if (isInput) return;
 
       if (event.key === " " || event.code === "Space") {
@@ -137,9 +144,16 @@ export function useKeyboardShortcuts({
           onPrevious();
         }
       } else if (event.key === "r" || event.key === "R") {
-        if (onToggleShuffle && !event.ctrlKey && !event.metaKey) {
-          event.preventDefault();
-          onToggleShuffle();
+        if (!event.ctrlKey && !event.metaKey) {
+          if (event.shiftKey) {
+            if (onToggleRepeat) {
+              event.preventDefault();
+              onToggleRepeat();
+            }
+          } else if (onToggleShuffle) {
+            event.preventDefault();
+            onToggleShuffle();
+          }
         }
       } else if (event.key === "]") {
         if (onSpeedUp) {

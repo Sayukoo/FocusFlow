@@ -27,14 +27,20 @@ impl WindowPinState {
 }
 
 pub struct DiscordRpcState {
-    client: Mutex<Option<DiscordIpcClient>>,
+    /// `Arc` so the blocking IPC work can be moved to a worker thread: a
+    /// `tauri::State<'_, _>` borrow cannot escape into a `'static` closure.
+    client: Arc<Mutex<Option<DiscordIpcClient>>>,
 }
 
 impl DiscordRpcState {
     pub fn new() -> Self {
         Self {
-            client: Mutex::new(None),
+            client: Arc::new(Mutex::new(None)),
         }
+    }
+
+    fn client(&self) -> Arc<Mutex<Option<DiscordIpcClient>>> {
+        Arc::clone(&self.client)
     }
 }
 
@@ -53,6 +59,7 @@ pub struct DiscordPresencePayload {
 
 const MUSIC_DIR_NAME: &str = "music";
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "ogg", "flac", "m4a", "aac"];
+const FETCH_URL_MAX_BYTES: &str = "8388608";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,12 +174,15 @@ fn list_tracks(app: AppHandle) -> Result<Vec<TrackInfo>, String> {
         }
     }
 
-    tracks.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    // PERF: `sort_by` with a lowercasing comparator allocated two `String`s per
+    // COMPARISON (O(n log n) allocations — ~123k for a 5000-file library).
+    // `sort_by_cached_key` computes the key once per element instead.
+    tracks.sort_by_cached_key(|track| track.title.to_lowercase());
     Ok(tracks)
 }
 
-#[tauri::command]
-fn import_tracks(app: AppHandle, paths: Vec<String>) -> Result<Vec<TrackInfo>, String> {
+/// Blocking body of `import_tracks`, run on a worker thread.
+fn import_tracks_blocking(app: AppHandle, paths: Vec<String>) -> Result<Vec<TrackInfo>, String> {
     let dir = music_dir(&app)?;
     fs::create_dir_all(&dir).map_err(|e| format!("Failed to create music dir: {e}"))?;
 
@@ -199,6 +209,17 @@ fn import_tracks(app: AppHandle, paths: Vec<String>) -> Result<Vec<TrackInfo>, S
     }
 
     Ok(imported)
+}
+
+/// `fs::copy` of user-chosen files is blocking, so this MUST be `async`.
+///
+/// As a sync command it ran on the main thread, so importing a 300 MB FLAC
+/// froze the UI for the whole copy, and a multi-file import froze for the sum.
+#[tauri::command]
+async fn import_tracks(app: AppHandle, paths: Vec<String>) -> Result<Vec<TrackInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || import_tracks_blocking(app, paths))
+        .await
+        .map_err(|e| format!("import_tracks task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -228,12 +249,12 @@ fn open_music_dir(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-fn update_discord_presence(
-    state: tauri::State<'_, DiscordRpcState>,
+/// Blocking body of `update_discord_presence`, run on a worker thread.
+fn update_discord_presence_blocking(
+    client: Arc<Mutex<Option<DiscordIpcClient>>>,
     payload: DiscordPresencePayload,
 ) -> Result<(), String> {
-    let mut guard = state.client.lock().map_err(|e| e.to_string())?;
+    let mut guard = client.lock().map_err(|e| e.to_string())?;
 
     if guard.is_none() {
         if let Ok(mut client) = DiscordIpcClient::new(DISCORD_CLIENT_ID) {
@@ -297,13 +318,36 @@ fn update_discord_presence(
     Ok(())
 }
 
+/// Discord IPC is blocking (`connect()` opens a named pipe and `set_activity`
+/// round-trips through it), so this MUST be `async`.
+///
+/// As a sync command every presence update stalled the main thread for the IPC
+/// round-trip — and if Discord stopped draining the pipe, `set_activity` would
+/// block on write and hang the window indefinitely. `spawn_blocking` also means a
+/// blocked Discord call can no longer stall the UI.
 #[tauri::command]
-fn clear_discord_presence(state: tauri::State<'_, DiscordRpcState>) -> Result<(), String> {
-    let mut guard = state.client.lock().map_err(|e| e.to_string())?;
-    if let Some(client) = guard.as_mut() {
-        let _ = client.clear_activity();
-    }
-    Ok(())
+async fn update_discord_presence(
+    state: tauri::State<'_, DiscordRpcState>,
+    payload: DiscordPresencePayload,
+) -> Result<(), String> {
+    let client = state.client();
+    tauri::async_runtime::spawn_blocking(move || update_discord_presence_blocking(client, payload))
+        .await
+        .map_err(|e| format!("update_discord_presence task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn clear_discord_presence(state: tauri::State<'_, DiscordRpcState>) -> Result<(), String> {
+    let client = state.client();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut guard = client.lock().map_err(|e| e.to_string())?;
+        if let Some(client) = guard.as_mut() {
+            let _ = client.clear_activity();
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("clear_discord_presence task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -384,14 +428,14 @@ fn set_window_pinned(
     Ok(())
 }
 
-#[tauri::command]
-fn fetch_url_content(url: String) -> Result<String, String> {
+/// Blocking body of `fetch_url_content`, run on a worker thread.
+fn fetch_url_content_blocking(url: String) -> Result<String, String> {
     use std::process::Command;
     #[cfg(target_os = "windows")]
     use std::os::windows::process::CommandExt;
 
     // SSRF/file-read guard: only http(s) URLs, curl restricted to http/https,
-    // 2 MB response cap so a huge page can't OOM the app.
+    // 8 MiB response cap so playlist pages work without allowing huge downloads.
     let lower = url.trim().to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
         return Err("Only http(s) URLs are allowed".into());
@@ -409,7 +453,7 @@ fn fetch_url_content(url: String) -> Result<String, String> {
         .arg("--max-time")
         .arg("12")
         .arg("--max-filesize")
-        .arg("2097152")
+        .arg(FETCH_URL_MAX_BYTES)
         .arg("-A")
         .arg("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .arg("-H")
@@ -422,7 +466,23 @@ fn fetch_url_content(url: String) -> Result<String, String> {
         return Err(format!("curl exited with status code {:?}", output.status.code()));
     }
 
-    String::from_utf8(output.stdout).map_err(|e| format!("Invalid UTF-8 response: {e}"))
+    // Lossy instead of strict: a single invalid byte anywhere in an otherwise
+    // valid page (very common with tracking scripts) used to fail the whole
+    // fetch and yield an empty playlist.
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// `curl --max-time 12` is a blocking call, so this MUST be `async`.
+///
+/// Tauri runs a non-`async` command inline on the thread that delivers the IPC
+/// message — the main thread. As a sync command, adding a YouTube playlist
+/// froze the entire window (no timer, no animation, no input) for up to 12
+/// seconds per fetch. `spawn_blocking` moves the wait onto a worker thread.
+#[tauri::command]
+async fn fetch_url_content(url: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || fetch_url_content_blocking(url))
+        .await
+        .map_err(|e| format!("fetch_url_content task failed: {e}"))?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -538,7 +598,19 @@ pub fn run() {
             if let Some(icon) = app.default_window_icon() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
-            tray_builder.build(app)?;
+            // A tray failure must NOT take the app down.
+            //
+            // `?` here propagated out of `setup`, and `run()` ends in
+            // `.expect(...)`. In a release build (windows_subsystem = "windows",
+            // so there is no console to print to) that is a silent abort: and
+            // because `set_skip_taskbar(true)` plus `CloseRequested -> hide`
+            // leave no taskbar entry, the process simply vanished from the
+            // user's desktop. It is reachable whenever tray-icon creation fails
+            // — notably at logon, which `ensureWindowsAutostart` registers the
+            // app for.
+            if let Err(error) = tray_builder.build(app) {
+                eprintln!("tray unavailable, continuing without it: {error}");
+            }
 
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_skip_taskbar(true);

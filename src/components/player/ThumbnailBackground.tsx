@@ -6,6 +6,7 @@ import {
   useState,
   type CSSProperties,
 } from "react";
+import { cssUrl } from "../../lib/format";
 
 export interface ThumbnailPalette {
   primary: string;
@@ -190,10 +191,17 @@ export function extractThumbnailPalette(
     image.decoding = "async";
     image.crossOrigin = "anonymous";
 
-    const finish = (palette: ThumbnailPalette) => {
+    // `cacheable` is false for every path that could not actually READ the
+    // image (network error, no 2d context, CORS-tainted canvas). Caching those
+    // pinned the default blue to that track for the rest of the session: the
+    // LRU holds 24 entries and is only evicted by 24 other distinct
+    // thumbnails, so one hiccup on a YouTube CDN response was unrecoverable
+    // without reloading the app — even though the CSS layers render the
+    // thumbnail itself perfectly well.
+    const finish = (palette: ThumbnailPalette, cacheable = true) => {
       image.onload = null;
       image.onerror = null;
-      cachePalette(url, palette);
+      if (cacheable) cachePalette(url, palette);
       resolve(palette);
     };
 
@@ -206,7 +214,7 @@ export function extractThumbnailPalette(
       });
 
       if (!context) {
-        finish(DEFAULT_THUMBNAIL_PALETTE);
+        finish(DEFAULT_THUMBNAIL_PALETTE, false);
         return;
       }
 
@@ -230,13 +238,13 @@ export function extractThumbnailPalette(
         );
       } catch {
         // Cross-origin images without CORS headers cannot be sampled.
-        finish(DEFAULT_THUMBNAIL_PALETTE);
+        finish(DEFAULT_THUMBNAIL_PALETTE, false);
       } finally {
         canvas.width = 0;
         canvas.height = 0;
       }
     };
-    image.onerror = () => finish(DEFAULT_THUMBNAIL_PALETTE);
+    image.onerror = () => finish(DEFAULT_THUMBNAIL_PALETTE, false);
     image.src = url;
   });
 }
@@ -368,8 +376,7 @@ export const ThumbnailBackground = memo(function ThumbnailBackground({
 
 /** Renders 3 separate blurred copies of the thumbnail for chromatic depth. */
 function ThumbnailLayers({ url }: { url: string }) {
-  const safeUrl = url.replace(/"/g, "%22");
-  const style = { backgroundImage: `url("${safeUrl}")` };
+  const style = { backgroundImage: cssUrl(url) };
   return (
     <>
       {/* Far background: heaviest blur, slight purple tint */}

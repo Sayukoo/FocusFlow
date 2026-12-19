@@ -1,3 +1,5 @@
+import type { FormEventHandler, RefObject } from "react";
+
 export type RemoteProvider = "youtube" | "spotify" | "soundcloud" | "tiktok";
 
 export type TrackMetadataValue = string | number | boolean | null;
@@ -56,6 +58,35 @@ export interface RemoteTrackInfo {
   index?: number;
 }
 
+export interface SpotifyPlaybackEvent {
+  data?: {
+    duration?: number;
+    isPaused?: boolean;
+    isBuffering?: boolean;
+    position?: number;
+  };
+}
+
+export interface SpotifyEmbedController {
+  addListener: (
+    event: "ready" | "playback_update",
+    callback: (event: SpotifyPlaybackEvent) => void,
+  ) => void;
+  destroy: () => void;
+  pause: () => void;
+  resume: () => void;
+  restart: () => void;
+  seek: (seconds: number) => void;
+}
+
+export interface SpotifyIframeApi {
+  createController: (
+    element: HTMLElement,
+    options: { height: number; uri: string; width: string },
+    callback: (controller: SpotifyEmbedController) => void,
+  ) => void;
+}
+
 
 export const INTERVAL_WORK_PRESETS = [25, 30, 40, 50, 60] as const;
 export const INTERVAL_BREAK_PRESETS = [5, 10, 15, 20, 25] as const;
@@ -93,6 +124,18 @@ export interface TimerSettings {
   allowedApps: string[];
 }
 
+export interface InlineGoalEditorProps {
+  settings: TimerSettings;
+  value: string;
+  placeholder: string;
+  invalid: boolean;
+  inputRef: RefObject<HTMLTextAreaElement | null>;
+  onValueChange: (value: string) => void;
+  onCommit: () => void;
+  onSubmit: FormEventHandler<HTMLFormElement>;
+  onSettingsChange: (settings: TimerSettings) => void;
+}
+
 export const DEFAULT_TIMER_SETTINGS: TimerSettings = {
   pauseWhenMusicPaused: true,
   kind: "intervals",
@@ -123,5 +166,7 @@ export interface PlayerSnapshot {
   playbackRate?: number;
   /** Random (shuffle) queue order. */
   shuffleEnabled?: boolean;
+  /** Repeat / loop current track continuously. */
+  repeatEnabled?: boolean;
 }
 

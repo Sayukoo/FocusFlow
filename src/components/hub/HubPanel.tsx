@@ -1,13 +1,31 @@
-import { memo, useState, type ReactElement } from "react";
+import {
+  memo,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactElement,
+} from "react";
 import type { FocusAnalyticsStore } from "../../lib/analytics";
 import type { TrackCategory } from "../../lib/gemini";
 import type { MusicProfile } from "../../lib/profiles";
+import { escapeTex } from "../../lib/format";
+import { shouldIgnoreEscape } from "../../lib/dom";
 import type { PlaybackQueue, Track } from "../../types";
 import { Icon } from "../ui/Icon";
 import { KaTeXTooltip } from "../ui/KaTeXTooltip";
 import { MusicLibrary } from "../library/MusicLibrary";
 import { ProfilePicker } from "../settings/ProfilePicker";
 import { WeeklyFocusChart } from "./WeeklyFocusChart";
+
+const FOCUSABLE_SELECTOR = [
+  "button:not([disabled])",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "a[href]",
+  '[tabindex]:not([tabindex="-1"])',
+].join(",");
 
 interface HubPanelProps {
   open: boolean;
@@ -76,13 +94,71 @@ export const HubPanel = memo(function HubPanel({
   onCreateProfile,
   onDeleteProfile,
   onUserAboutMeChange,
-}: HubPanelProps): ReactElement | null {
+}: HubPanelProps): ReactElement {
   const [isChillDropTarget, setIsChillDropTarget] = useState(false);
   const [isEnergizingDropTarget, setIsEnergizingDropTarget] = useState(false);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
-  if (!open) return null;
+  // The panel declares itself a modal to assistive tech, so it has to behave
+  // like one: move focus in on open, keep Tab inside, and hand focus back to
+  // the opener on close. Without this, Tab walked the whole player behind the
+  // drawer and single-key shortcuts kept firing while the hub was open.
+  useEffect(() => {
+    if (!open) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const focusTimer = window.setTimeout(() => {
+      panelRef.current?.focus({ preventScroll: true });
+    }, 0);
+    return () => {
+      window.clearTimeout(focusTimer);
+      const previous = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, [open]);
 
-  const escapedDir = musicDir.replace(/\\/g, "\\\\");
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      // A focused field claims Escape for itself (cancel the edit) and the hub
+      // holds several unsaved drafts at once, so closing on it would discard
+      // all of them. Same policy as the Timer Settings dialog.
+      if (shouldIgnoreEscape(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+      return;
+    }
+    if (event.key !== "Tab" || !panelRef.current) return;
+    const focusables = Array.from(
+      panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+    ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+    if (focusables.length === 0) {
+      event.preventDefault();
+      panelRef.current.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || !panelRef.current.contains(active))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
+  // NOTE: the panel is intentionally NOT unmounted when closed. Returning
+  // `null` here tore down MusicLibrary and with it the uncommitted
+  // "Informacje o mnie" draft, the active tab and the genre filter — all of
+  // which were silently lost whenever the hub was closed and reopened.
+  // Visibility is toggled with CSS/`hidden` instead.
+  const escapedDir = escapeTex(musicDir);
 
   const activeProfile = profiles.find(
     (profile) => profile.id === activeProfileId,
@@ -174,17 +250,26 @@ export const HubPanel = memo(function HubPanel({
 
   return (
     <div
-      className="library-overlay hub-overlay"
+      className={open ? "library-overlay hub-overlay" : "library-overlay hub-overlay is-closed"}
       role="dialog"
       aria-modal="true"
       aria-label="Focus hub"
+      // Keep the subtree mounted (see note above) but take it out of the
+      // layout/tab order entirely while closed.
+      hidden={!open}
+      inert={!open ? true : undefined}
+      onKeyDown={handleKeyDown}
     >
       <button
         className="library-backdrop"
         aria-label="Close hub"
         onClick={onClose}
       />
-      <aside className="library-panel library-manager hub-panel">
+      <aside
+        ref={panelRef}
+        tabIndex={-1}
+        className="library-panel library-manager hub-panel"
+      >
         <header className="hub-header">
           <div className="hub-brand">
             <span className="hub-glyph" aria-hidden="true">

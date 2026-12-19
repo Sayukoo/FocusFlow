@@ -30,6 +30,23 @@ export function createDefaultAnalyticsStore(): FocusAnalyticsStore {
   };
 }
 
+/**
+ * Merges stores with a per-day MAXIMUM.
+ *
+ * Max is the right operator here, not "first store wins", because every field
+ * in a `DailyFocusRecord` is monotonically non-decreasing within a date: focus
+ * seconds only accumulate and a session is only ever appended. A later store
+ * can therefore never legitimately hold a *smaller* value for a past day, so
+ * `Math.max` is lossless.
+ *
+ * "First store wins" (tried here previously) is what made the write-back in
+ * `loadAnalyticsStore` irreversible: a pre-rename `brainfm.analytics` holding
+ * 5 sessions for today plus a fresh `focusflow.analytics` holding 3 merged to
+ * 3, that 3 was persisted to the canonical key, and the 5 became permanently
+ * unreadable because the canonical key now shadows the legacy one. The
+ * accompanying comment claimed max "discards three real sessions" — it does
+ * not; max(5, 3) is 5.
+ */
 export function mergeAnalyticsStores(
   ...stores: (FocusAnalyticsStore | null | undefined)[]
 ): FocusAnalyticsStore {
@@ -40,19 +57,17 @@ export function mergeAnalyticsStores(
     for (const [dateKey, record] of Object.entries(store.history)) {
       if (!record || typeof record !== "object") continue;
       const existing = mergedHistory[dateKey];
-      if (!existing) {
-        mergedHistory[dateKey] = {
-          date: dateKey,
-          focusTimeSeconds: Math.max(0, record.focusTimeSeconds || 0),
-          sessionsCount: Math.max(0, record.sessionsCount || 0),
-        };
-      } else {
-        mergedHistory[dateKey] = {
-          date: dateKey,
-          focusTimeSeconds: Math.max(existing.focusTimeSeconds, record.focusTimeSeconds || 0),
-          sessionsCount: Math.max(existing.sessionsCount, record.sessionsCount || 0),
-        };
-      }
+      mergedHistory[dateKey] = {
+        date: dateKey,
+        focusTimeSeconds: Math.max(
+          existing?.focusTimeSeconds ?? 0,
+          Math.max(0, record.focusTimeSeconds || 0),
+        ),
+        sessionsCount: Math.max(
+          existing?.sessionsCount ?? 0,
+          Math.max(0, record.sessionsCount || 0),
+        ),
+      };
     }
   }
 
@@ -90,17 +105,32 @@ export function loadAnalyticsStore(): FocusAnalyticsStore {
   }
 }
 
+/**
+ * Only the first (canonical) key is written. The legacy aliases are READ so
+ * old installs keep their history, but mirroring the payload into all four
+ * keys meant four full JSON.stringify + writes on every tracked second.
+ */
 export function saveAnalyticsStore(store: FocusAnalyticsStore): void {
   try {
-    const json = JSON.stringify(store);
-    for (const key of ANALYTICS_STORAGE_KEYS) {
-      localStorage.setItem(key, json);
-    }
+    localStorage.setItem(
+      ANALYTICS_STORAGE_KEYS[0],
+      JSON.stringify({
+        ...store,
+        history: pruneAnalyticsHistory(store.history),
+      }),
+    );
   } catch {
     // Storage might be restricted in some environments.
   }
 }
 
+/**
+ * Credit `seconds` of focus time.
+ *
+ * `dateStr` defaults to TODAY at CALL time, so a session straddling midnight
+ * had its whole tick credited to the new day. Callers that are crediting time
+ * that elapsed in the PAST should pass the date the interval STARTED on.
+ */
 export function addFocusTime(
   store: FocusAnalyticsStore,
   seconds: number,
@@ -305,6 +335,27 @@ function normalizeAnalyticsStore(value: unknown): FocusAnalyticsStore {
   };
 }
 
+/**
+ * Focus history is append-only, so without a retention window it grew forever
+ * and the whole (ever-growing) object was re-serialised on every tracked
+ * second. Two years of daily use is far more than any chart or streak needs.
+ */
+const ANALYTICS_RETENTION_DAYS = 730;
+
+function pruneAnalyticsHistory(
+  history: Record<string, DailyFocusRecord>,
+): Record<string, DailyFocusRecord> {
+  const cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - ANALYTICS_RETENTION_DAYS);
+  const cutoffStr = getLocalDateString(cutoff);
+  const entries = Object.entries(history).filter(
+    ([dateKey]) => dateKey >= cutoffStr,
+  );
+  return entries.length === Object.keys(history).length
+    ? history
+    : Object.fromEntries(entries);
+}
+
 function cloneAnalyticsStore(store: FocusAnalyticsStore): FocusAnalyticsStore {
   return {
     version: 1,
@@ -326,6 +377,20 @@ const DAILY_GOAL_STORAGE_KEY = "brainfm.daily_goal_mins";
 const LEGACY_DAILY_GOAL_STORAGE_KEY = "focusflow.daily_goal_mins";
 export const DEFAULT_DAILY_GOAL_MINUTES = 240;
 
+/**
+ * Fired on `window` after the daily goal is written, so every reader in this
+ * window updates immediately. The native `storage` event cannot be used: it is
+ * never dispatched in the window that performed the write, and the only writer
+ * (the mobile menu's analytics panel) and the reader (the always-visible
+ * `FocusStatsBadge`) are in the same window.
+ */
+export const DAILY_GOAL_CHANGED_EVENT = "focusflow:daily-goal-changed";
+
+export function notifyDailyGoalChanged(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(DAILY_GOAL_CHANGED_EVENT));
+}
+
 export function loadDailyGoalMinutes(): number {
   try {
     const raw =
@@ -333,7 +398,11 @@ export function loadDailyGoalMinutes(): number {
       localStorage.getItem(LEGACY_DAILY_GOAL_STORAGE_KEY);
     if (!raw) return DEFAULT_DAILY_GOAL_MINUTES;
     const parsed = parseInt(raw, 10);
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    if (Number.isFinite(parsed) && parsed > 0) {
+      // Mirror the writer's clamp: a hand-edited or legacy stored value of
+      // "99999" would otherwise become a 166-hour goal that can never be met.
+      return Math.max(15, Math.min(24 * 60, parsed));
+    }
     return DEFAULT_DAILY_GOAL_MINUTES;
   } catch {
     return DEFAULT_DAILY_GOAL_MINUTES;
@@ -342,8 +411,16 @@ export function loadDailyGoalMinutes(): number {
 
 export function saveDailyGoalMinutes(minutes: number): void {
   try {
-    const valid = Math.max(15, Math.min(24 * 60, minutes));
+    // Guard non-finite input: Math.max/min happily propagate NaN, which would
+    // be persisted as the literal text "NaN" and break the goal bar forever.
+    if (!Number.isFinite(minutes)) return;
+    const valid = Math.round(Math.max(15, Math.min(24 * 60, minutes)));
     localStorage.setItem(DAILY_GOAL_STORAGE_KEY, String(valid));
+    // The `storage` event only fires in OTHER windows, and the writer (the
+    // mobile menu) and the reader (FocusStatsBadge) live in the SAME window, so
+    // without an explicit signal the badge kept showing the old target until
+    // the user alt-tabbed away and back.
+    notifyDailyGoalChanged();
   } catch {
     // Storage restricted
   }

@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
-import type { TimerSettings } from "../types";
+import type { MiniGoal, TimerSettings } from "../types";
 import {
+  AI_SUBGOAL_ID_PREFIX,
   createMiniGoals,
   createTimerClock,
+  DEFAULT_BREAK_MINI_GOALS,
   elapsedSecondsFromMs,
   getIntervalPhase,
   intervalDurationsMs,
+  isAiSubGoalId,
   isFocusAnalyticsEligible,
+  MAX_MINI_GOAL_TEXT,
   normalizeMiniGoalText,
   normalizeTimerSettings,
+  normalizeUserAboutMe,
   pauseTimerClock,
   readTimerElapsedMs,
   resetMiniGoalProgress,
@@ -136,6 +141,58 @@ describe("timer clock", () => {
     });
   });
 
+  it("never destroys the goal or subtasks when switching to infinite mode", () => {
+    // Regression: switching the timer mode used to wipe the work goal and every
+    // mini-goal, so returning to a finite mode lost the whole session.
+    const result = normalizeTimerSettings({
+      kind: "infinite",
+      durationMinutes: null,
+      pauseWhenMusicPaused: true,
+      goal: "Napisz raport",
+      miniGoals: [
+        { id: "a", text: "Zbierz dane", completed: false },
+        { id: "b", text: "Napisz wstęp", completed: true },
+      ],
+    });
+
+    expect(result.kind).toBe("infinite");
+    expect(result.goal).toBe("Napisz raport");
+    expect(result.miniGoals.map((goal) => goal.text)).toEqual([
+      "Zbierz dane",
+      "Napisz wstęp",
+    ]);
+    expect(result.miniGoals[1]?.completed).toBe(true);
+  });
+
+  it("keeps every shipped break mini-goal (no silent 5-item truncation)", () => {
+    // DEFAULT_BREAK_MINI_GOALS ships 6 items; a lower normalizer cap made the
+    // last one vanish the first time the user ticked any break task.
+    const result = normalizeTimerSettings({
+      kind: "intervals",
+      durationMinutes: 25,
+      workDurationMinutes: 25,
+      breakDurationMinutes: 5,
+      pauseWhenMusicPaused: true,
+      goal: "Praca",
+      breakMiniGoals: DEFAULT_BREAK_MINI_GOALS,
+    });
+
+    expect(result.breakMiniGoals).toHaveLength(DEFAULT_BREAK_MINI_GOALS.length);
+  });
+
+  it("caps mini-goal text length instead of storing unbounded text", () => {
+    const long = "x".repeat(500);
+    expect(normalizeMiniGoalText(long)).toHaveLength(MAX_MINI_GOAL_TEXT);
+  });
+
+  it("preserves paragraph breaks in the multi-line about-me field", () => {
+    // Regression: normalizeUserAboutMe collapsed newlines to spaces, which
+    // reformatted the user's text under the cursor on every save.
+    expect(normalizeUserAboutMe("  Jestem   psychologiem. \n\n\n Mam  lęk.  ")).toBe(
+      "Jestem psychologiem.\n\nMam lęk.",
+    );
+  });
+
   it("migrates generated text and preserves mini-goal progress safely", () => {
     const generated = createMiniGoals([
       "  Open   the document ",
@@ -159,6 +216,79 @@ describe("timer clock", () => {
       { id: "mini-goal-1", text: "Open the document", completed: false },
       { id: "mini-goal-2", text: "Write the first heading", completed: false },
     ]);
+  });
+
+  describe("resetMiniGoalProgress", () => {
+    it("drops AI-generated sub-goals so a new session does not inherit the last breakdown", () => {
+      // Regression: the reset preserved `subGoals` verbatim, so after a
+      // session reset the user was still looking at the previous session's
+      // Gemini breakdown as if it were this session's plan.
+      const withAi: MiniGoal[] = [
+        {
+          id: "mini-goal-1",
+          text: "Write the report",
+          completed: true,
+          subGoals: [
+            { id: `${AI_SUBGOAL_ID_PREFIX}mini-goal-1`, text: "Collect data", completed: false },
+            { id: `${AI_SUBGOAL_ID_PREFIX}mini-goal-2`, text: "Draft outline", completed: false },
+          ],
+        },
+      ];
+      const reset = resetMiniGoalProgress(withAi);
+      expect(reset[0].completed).toBe(false);
+      expect(reset[0].subGoals ?? []).toEqual([]);
+    });
+
+    it("keeps hand-written sub-goals and clears their completion", () => {
+      const mixed: MiniGoal[] = [
+        {
+          id: "mini-goal-1",
+          text: "Write the report",
+          completed: true,
+          subGoals: [
+            { id: "hand-written", text: "Ask Dana for the numbers", completed: true },
+            { id: `${AI_SUBGOAL_ID_PREFIX}mini-goal-9`, text: "Stale AI step", completed: false },
+          ],
+        },
+      ];
+      const reset = resetMiniGoalProgress(mixed);
+      expect(reset[0].subGoals).toEqual([
+        { id: "hand-written", text: "Ask Dana for the numbers", completed: false },
+      ]);
+    });
+
+    it("leaves goals without sub-goals untouched", () => {
+      const plain: MiniGoal[] = [
+        { id: "mini-goal-1", text: "Write the report", completed: true },
+      ];
+      expect(resetMiniGoalProgress(plain)).toEqual([
+        { id: "mini-goal-1", text: "Write the report", completed: false },
+      ]);
+    });
+
+    it("does not mutate the input", () => {
+      const withAi: MiniGoal[] = [
+        {
+          id: "mini-goal-1",
+          text: "Write the report",
+          completed: true,
+          subGoals: [
+            { id: `${AI_SUBGOAL_ID_PREFIX}x`, text: "AI step", completed: false },
+          ],
+        },
+      ];
+      resetMiniGoalProgress(withAi);
+      expect(withAi[0].completed).toBe(true);
+      expect(withAi[0].subGoals).toHaveLength(1);
+    });
+  });
+
+  describe("isAiSubGoalId", () => {
+    it("recognises the AI prefix", () => {
+      expect(isAiSubGoalId(`${AI_SUBGOAL_ID_PREFIX}mini-goal-1`)).toBe(true);
+      expect(isAiSubGoalId("mini-goal-1")).toBe(false);
+      expect(isAiSubGoalId("hand-written")).toBe(false);
+    });
   });
 
   it("derives deterministic work and break phases from wall-clock elapsed time", () => {
@@ -229,6 +359,8 @@ describe("timer clock", () => {
       phaseVoiceEnabled: true,
       voicePack: "calm-female",
     });
+    // Regression: an explicit `phaseVoiceEnabled: false` used to be OR-ed with
+    // `voicePack === "system"`, silently switching voice cues back on.
     expect(
       normalizeTimerSettings({
         kind: "intervals",
@@ -237,8 +369,7 @@ describe("timer clock", () => {
         voicePack: "system",
       }),
     ).toMatchObject({
-      phaseVoiceEnabled: true,
-      voicePack: "calm-female",
+      phaseVoiceEnabled: false,
     });
   });
 

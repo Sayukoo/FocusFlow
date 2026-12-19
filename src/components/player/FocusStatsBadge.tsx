@@ -1,6 +1,7 @@
-import { memo, useMemo } from "react";
+import { memo, useEffect, useState } from "react";
 import {
   formatFocusDuration,
+  DAILY_GOAL_CHANGED_EVENT,
   loadDailyGoalMinutes,
 } from "../../lib/analytics";
 import { Icon } from "../ui/Icon";
@@ -19,7 +20,28 @@ export const FocusStatsBadge = memo(function FocusStatsBadge({
   streakDays,
   todaySeconds,
 }: FocusStatsBadgeProps) {
-  const dailyGoalSeconds = useMemo(() => loadDailyGoalMinutes() * 60, []);
+  // Read as state, not a `useMemo(..., [])`: the daily goal is changed from the
+  // mobile menu, and a mount-once memo left the badge and its progress bar
+  // showing the old target until the app was restarted.
+  const [dailyGoalSeconds, setDailyGoalSeconds] = useState(
+    () => loadDailyGoalMinutes() * 60,
+  );
+
+  useEffect(() => {
+    const sync = () => setDailyGoalSeconds(loadDailyGoalMinutes() * 60);
+    sync();
+    // `DAILY_GOAL_CHANGED_EVENT` is the same-window signal; `storage` and
+    // `focus` stay for cross-window changes and for a goal edited while the
+    // window was in the background.
+    window.addEventListener(DAILY_GOAL_CHANGED_EVENT, sync);
+    window.addEventListener("storage", sync);
+    window.addEventListener("focus", sync);
+    return () => {
+      window.removeEventListener(DAILY_GOAL_CHANGED_EVENT, sync);
+      window.removeEventListener("storage", sync);
+      window.removeEventListener("focus", sync);
+    };
+  }, []);
 
   const goalPercent = Math.min(
     100,
@@ -34,10 +56,10 @@ export const FocusStatsBadge = memo(function FocusStatsBadge({
   return (
     <div
       className="focus-stats-badge"
-      title={title}
-      aria-label={`Seria ${streakDays} dni, dzisiaj ${formatFocusDuration(
-        todaySeconds,
-      )}, dzienny cel ${goalPercent}%`}
+      // `aria-label` is ignored on a roleless generic div, and it also
+      // disagreed with `title`. Give it a role and one source of truth.
+      role="group"
+      aria-label={title}
     >
       <div className="focus-stats-badge-line">
         <span

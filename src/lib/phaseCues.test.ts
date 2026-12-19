@@ -18,7 +18,7 @@ describe("phase cues", () => {
     await expect(playMiniGoalCompletionChime(0.65)).resolves.toBeUndefined();
   });
 
-  it("speaks a Polish break announcement when speech synthesis exists", () => {
+  it("speaks a Polish break announcement when speech synthesis exists", async () => {
     class MockUtterance {
       text: string;
       lang = "";
@@ -44,13 +44,51 @@ describe("phase cues", () => {
       },
     });
 
-    speakPhaseCue("break", 5);
+    void speakPhaseCue("break", 5);
+    // `cancel()` runs synchronously; `speak()` is deliberately deferred to a
+    // LATER task (see speakPhaseCue) so Chromium does not drop the utterance
+    // queued in the same task as the pending cancel.
     expect(cancel).toHaveBeenCalled();
-    expect(speak).toHaveBeenCalledTimes(1);
+    expect(speak).not.toHaveBeenCalled();
+
+    await vi.waitFor(() => expect(speak).toHaveBeenCalledTimes(1));
     const utterance = speak.mock.calls[0][0] as MockUtterance;
     expect(utterance.text).toContain("przerwa");
     expect(utterance.text).toContain("5");
     expect(utterance.lang).toBe("pl-PL");
+  });
+
+  it("does not speak an utterance that was cancelled before it was queued", async () => {
+    // The deferred `speak` must be dropped when a newer cue supersedes this
+    // one, otherwise two cues would overlap.
+    class MockUtterance {
+      text: string;
+      lang = "";
+      rate = 1;
+      pitch = 1;
+      volume = 1;
+      voice: SpeechSynthesisVoice | null = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+
+      constructor(text: string) {
+        this.text = text;
+      }
+    }
+
+    const speak = vi.fn();
+    vi.stubGlobal("SpeechSynthesisUtterance", MockUtterance);
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: { cancel: vi.fn(), speak, getVoices: () => [] },
+    });
+
+    void speakPhaseCue("work");
+    void speakPhaseCue("complete");
+
+    await vi.waitFor(() => expect(speak).toHaveBeenCalledTimes(1));
+    const utterance = speak.mock.calls[0][0] as MockUtterance;
+    expect(utterance.text).toContain("Koniec sesji");
   });
 
   it("respects disabled sound and voice flags", async () => {
@@ -66,14 +104,35 @@ describe("phase cues", () => {
 
     await announcePhaseTransition({
       phase: "work",
+      cycleIndex: 1,
       soundEnabled: false,
       voiceEnabled: false,
     });
     expect(speak).not.toHaveBeenCalled();
   });
 
+  it("does not play voice cues for initial session start (cycleIndex 0)", async () => {
+    const speak = vi.fn();
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: {
+        cancel: vi.fn(),
+        speak,
+        getVoices: () => [],
+      },
+    });
+
+    await announcePhaseTransition({
+      phase: "work",
+      cycleIndex: 0,
+      soundEnabled: false,
+      voiceEnabled: true,
+    });
+    expect(speak).not.toHaveBeenCalled();
+  });
+
   it("maps voice pack files and falls back when a pack file is missing", async () => {
-    expect(voiceCueFileForPhase("work", 0)).toBe("session-start.mp3");
+    expect(voiceCueFileForPhase("work", 0)).toBeNull();
     expect(voiceCueFileForPhase("work", 1)).toBe("work-start.mp3");
     expect(voiceCueFileForPhase("break")).toBe("break-start.mp3");
     expect(voicePackAssetUrl("calm-female", "break-start.mp3")).toBe(
@@ -84,11 +143,18 @@ describe("phase cues", () => {
     class MockUtterance {
       text: string;
       lang = "";
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
       constructor(text: string) {
         this.text = text;
       }
     }
-    const speak = vi.fn();
+    const speak = vi.fn((utterance: MockUtterance) => {
+      // Real speechSynthesis fires `onend`; jsdom never does, which used to be
+      // papered over by a Vitest-only branch inside speakPhaseCue (test logic
+      // leaking into the production bundle). Emulate the event here instead.
+      queueMicrotask(() => utterance.onend?.());
+    });
     vi.stubGlobal("SpeechSynthesisUtterance", MockUtterance);
     Object.defineProperty(window, "speechSynthesis", {
       configurable: true,
@@ -187,6 +253,7 @@ describe("phase cues", () => {
 
     await announcePhaseTransition({
       phase: "work",
+      cycleIndex: 1,
       soundEnabled: false,
       voiceEnabled: true,
       voicePack: "calm-female",

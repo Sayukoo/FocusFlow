@@ -28,9 +28,12 @@ interface ConfettiOverlayProps {
   burstId: number;
 }
 
-export function ConfettiOverlay({ burstId }: ConfettiOverlayProps) {
+export function ConfettiOverlay(_props: ConfettiOverlayProps) {
+  // NOTE: the `key` that restarts this CSS animation lives at the call site
+  // (<ConfettiOverlay key={confettiBurstId} …> in FocusPlayer). A `key` on a
+  // component's own single root is ignored by the reconciler.
   return (
-    <div key={burstId} className="timer-confetti" aria-hidden="true">
+    <div className="timer-confetti" aria-hidden="true">
       {CONFETTI_PIECES.map((piece) => (
         <span
           key={piece.id}

@@ -10,7 +10,7 @@ import {
   type TrackCategoryStatus,
 } from "../../lib/gemini";
 import type { MusicProfile } from "../../lib/profiles";
-import { DEFAULT_BREAK_MINI_GOALS } from "../../lib/timer";
+import { DEFAULT_BREAK_MINI_GOALS, MIN_GOAL_LENGTH, normalizeGoal } from "../../lib/timer";
 import {
   type FocusMode,
   type MiniGoal,
@@ -26,6 +26,7 @@ import { KaTeXTooltip } from "../ui/KaTeXTooltip";
 import { MobileMenu } from "../ui/MobileMenu";
 import { KeyboardShortcutsModal } from "../ui/KeyboardShortcutsModal";
 import { MiniGoalChecklist } from "../tasks/MiniGoalChecklist";
+import { InlineGoalEditor } from "../tasks/InlineGoalEditor";
 import type { FocusAnalyticsSummary } from "../settings/ProfilePicker";
 import { RemotePlayer } from "../audio/RemotePlayer";
 import { HubPanel } from "../hub/HubPanel";
@@ -56,6 +57,8 @@ interface FocusPlayerProps {
   duration: number;
   playbackRate?: number;
   timerLabel: string;
+  /** Last minute of a finite session — lights the countdown's warm halo. */
+  isTimerFinalMinute?: boolean;
   currentPhase?: TimerPhase;
   mode: FocusMode;
   timerSettings: TimerSettings;
@@ -85,6 +88,8 @@ interface FocusPlayerProps {
   onPrevious: () => void | Promise<void>;
   shuffleEnabled?: boolean;
   onToggleShuffle?: () => void;
+  repeatEnabled?: boolean;
+  onToggleRepeat?: () => void;
   onVolume: (value: number) => void;
   onPlaybackRateChange?: (rate: number) => void;
   onSeek: (seconds: number) => void;
@@ -126,6 +131,7 @@ export function FocusPlayer({
   duration,
   playbackRate = 1.0,
   timerLabel,
+  isTimerFinalMinute = false,
   currentPhase,
   mode,
   timerSettings,
@@ -148,6 +154,8 @@ export function FocusPlayer({
   onPrevious,
   shuffleEnabled = false,
   onToggleShuffle,
+  repeatEnabled = false,
+  onToggleRepeat,
   onVolume,
   onPlaybackRateChange,
   onSeek,
@@ -182,11 +190,114 @@ export function FocusPlayer({
   const [playlistModalOpen, setPlaylistModalOpen] = useState(false);
   const uiIdle = useIdleDetection(UI_IDLE_DELAY_MS);
 
+  const isBreakPhase = currentPhase === "break";
+
+  const [inlineGoalDraft, setInlineGoalDraft] = useState(timerSettings.goal);
+  const [goalRequiredError, setGoalRequiredError] = useState(false);
+  const inlineGoalInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const triggerGoalRequiredAlert = useCallback(() => {
+    setGoalRequiredError(true);
+    requestAnimationFrame(() => {
+      inlineGoalInputRef.current?.focus();
+    });
+  }, []);
+
+  useEffect(() => {
+    setInlineGoalDraft(timerSettings.goal);
+    setGoalRequiredError(false);
+  }, [timerSettings.goal, activeProfileId]);
+
+  const commitInlineGoal = useCallback(() => {
+    const trimmed = normalizeGoal(inlineGoalDraft);
+    if (trimmed !== timerSettings.goal) {
+      const updateFn = onTimerSettingsChange ?? onChangeTimerSettings;
+      updateFn?.({
+        ...timerSettings,
+        goal: trimmed,
+      });
+    }
+  }, [inlineGoalDraft, onChangeTimerSettings, onTimerSettingsChange, timerSettings]);
+
+  const handleTogglePlay = useCallback(async () => {
+    if (isPlaying) {
+      await onTogglePlay();
+      return;
+    }
+
+    if (isBreakPhase) {
+      await onTogglePlay();
+      return;
+    }
+
+    const draft = normalizeGoal(inlineGoalDraft);
+
+    if (draft.length < MIN_GOAL_LENGTH) {
+      triggerGoalRequiredAlert();
+      return;
+    }
+
+    if (draft !== timerSettings.goal) {
+      const updateFn = onTimerSettingsChange ?? onChangeTimerSettings;
+      updateFn?.({
+        ...timerSettings,
+        goal: draft,
+      });
+    }
+
+    await onTogglePlay();
+  }, [
+    inlineGoalDraft,
+    isBreakPhase,
+    isPlaying,
+    onChangeTimerSettings,
+    onTimerSettingsChange,
+    onTogglePlay,
+    timerSettings,
+    triggerGoalRequiredAlert,
+  ]);
+
+  const handleGoalSubmit = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault();
+      const trimmed = normalizeGoal(inlineGoalDraft);
+      if (trimmed.length < MIN_GOAL_LENGTH) {
+        triggerGoalRequiredAlert();
+        return;
+      }
+      setGoalRequiredError(false);
+      const updateFn = onTimerSettingsChange ?? onChangeTimerSettings;
+      updateFn?.({
+        ...timerSettings,
+        goal: trimmed,
+      });
+      if (!isPlaying) {
+        void onTogglePlay();
+      }
+    },
+    [
+      inlineGoalDraft,
+      isPlaying,
+      onChangeTimerSettings,
+      onTimerSettingsChange,
+      onTogglePlay,
+      timerSettings,
+      triggerGoalRequiredAlert,
+    ],
+  );
+
   const currentPlaylistTracks = useMemo(() => {
     return resolvePlaylistTracks(currentTrack, tracks);
   }, [currentTrack, tracks]);
 
   const hasCurrentPlaylist = useMemo(() => {
+    if (
+      currentTrack?.source === "spotify" &&
+      (currentTrack.providerKind === "playlist" || currentTrack.providerKind === "album") &&
+      currentPlaylistTracks.length === 1 && currentPlaylistTracks[0]?.id === currentTrack.id
+    ) {
+      return false;
+    }
     return Boolean(
       currentTrack &&
         (currentTrack.playlistId ||
@@ -197,15 +308,35 @@ export function FocusPlayer({
   }, [currentPlaylistTracks.length, currentTrack]);
 
   useKeyboardShortcuts({
-    onTogglePlay: () => void onTogglePlay(),
+    onTogglePlay: () => void handleTogglePlay(),
     onNext: () => void onNext(),
     onPrevious: () => void onPrevious(),
     onToggleShuffle: () => onToggleShuffle?.(),
-    onToggleLibrary: () => (hubOpen ? onCloseHub() : onOpenHub()),
-    onToggleTimer: () =>
-      timerSettingsOpen ? onCloseTimerSettings() : openFullTimerSettings(),
-    onToggleProfile: () => (hubOpen ? onCloseHub() : onOpenHub()),
-    onToggleShortcuts: () => setHotkeysModalOpen((prev) => !prev),
+    onToggleRepeat: () => onToggleRepeat?.(),
+    // `.mobile-menu-overlay` sits at z-index 200, above the hub (100) and the
+    // timer dialog (110). None of these handlers closed the sheet, so a global
+    // shortcut pressed while it was open produced NO visible change — the
+    // dialog opened underneath. Escape then closed the sheet and the dialog
+    // suddenly appeared, which reads as a glitch rather than a shortcut.
+    onToggleLibrary: () => {
+      closeMobileMenu();
+      if (hubOpen) onCloseHub();
+      else onOpenHub();
+    },
+    onToggleTimer: () => {
+      closeMobileMenu();
+      if (timerSettingsOpen) onCloseTimerSettings();
+      else openFullTimerSettings();
+    },
+    onToggleProfile: () => {
+      closeMobileMenu();
+      if (hubOpen) onCloseHub();
+      else onOpenHub();
+    },
+    onToggleShortcuts: () => {
+      closeMobileMenu();
+      setHotkeysModalOpen((prev) => !prev);
+    },
     onSpeedUp: () => {
       if (onPlaybackRateChange) {
         const nextRate = Math.min(2.0, Math.round((playbackRate + 0.1) * 10) / 10);
@@ -221,6 +352,13 @@ export function FocusPlayer({
     onEscape: () => {
       if (hotkeysModalOpen) {
         setHotkeysModalOpen(false);
+        return;
+      }
+      // The sheet is the TOPMOST layer (z 200), so it must be dismissed before
+      // anything underneath. Without this, Escape closed a dialog the user
+      // could not even see was open, and the sheet stayed.
+      if (mobileMenuOpen) {
+        setMobileMenuOpen(false);
         return;
       }
       if (timerSettingsOpen) {
@@ -268,6 +406,17 @@ export function FocusPlayer({
     async (track: Track, forceRequery = false) => {
       const existingCategory = getTrackCategory(track);
       if (existingCategory && !forceRequery) {
+        // A request for a DIFFERENT track may still be in flight. This branch
+        // used to return before touching `categoryRequestRef`, so the
+        // staleness guard below (`…ref.current?.trackId !== track.id`) still
+        // saw the old track's id, passed, and wrote the previous track's genre
+        // next to the new track's title. `getTrackCategory` returns non-null
+        // for any cached or manually-categorised track, so this path is hit
+        // constantly. Invalidate first, then return.
+        if (categoryRequestRef.current) {
+          categoryRequestRef.current.abortController.abort();
+          categoryRequestRef.current = null;
+        }
         setCategoryStatus("idle");
         setCurrentCategory(existingCategory);
         return;
@@ -351,35 +500,6 @@ export function FocusPlayer({
     "goal" | "subtask"
   >("goal");
 
-  const [inlineGoalDraft, setInlineGoalDraft] = useState(timerSettings.goal);
-  const [isEditingGoal, setIsEditingGoal] = useState(!timerSettings.goal);
-  const inlineGoalInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    setInlineGoalDraft(timerSettings.goal);
-    if (!timerSettings.goal) {
-      setIsEditingGoal(true);
-    }
-  }, [timerSettings.goal]);
-
-  useEffect(() => {
-    if (isEditingGoal && !timerSettings.goal) {
-      inlineGoalInputRef.current?.focus();
-    }
-  }, [isEditingGoal, timerSettings.goal]);
-
-  const commitInlineGoal = useCallback(() => {
-    const trimmed = inlineGoalDraft.trim();
-    setIsEditingGoal(false);
-    if (trimmed !== timerSettings.goal) {
-      const updateFn = onTimerSettingsChange ?? onChangeTimerSettings;
-      updateFn?.({
-        ...timerSettings,
-        goal: trimmed,
-      });
-    }
-  }, [inlineGoalDraft, onChangeTimerSettings, onTimerSettingsChange, timerSettings]);
-
   const durationForGoal =
     timerSettings.kind === "timer"
       ? (timerSettings.durationMinutes ?? 25)
@@ -429,25 +549,36 @@ export function FocusPlayer({
 
   const handleTrayQuickPomodoro = useCallback(() => {
     const updateFn = onTimerSettingsChange ?? onChangeTimerSettings;
+    // Only fill in what the user has NOT configured. This used to hard-code
+    // 25/5, so jumping back in from the tray icon permanently overwrote a
+    // configured 50/10 / 90-minute setup through the full
+    // `updateTimerSettings` → storage path — no confirmation, no undo. The tray
+    // action is "get me into a session", not "reset my configuration".
+    const workDurationMinutes = timerSettings.workDurationMinutes || 25;
+    const breakDurationMinutes = timerSettings.breakDurationMinutes || 5;
     updateFn?.({
       ...timerSettings,
       kind: "intervals",
-      durationMinutes: 25,
-      workDurationMinutes: 25,
-      breakDurationMinutes: 5,
+      durationMinutes: timerSettings.durationMinutes ?? workDurationMinutes,
+      workDurationMinutes,
+      breakDurationMinutes,
     });
 
-    const focusTrack =
-      tracks.find(
-        (track) => track.source === "youtube" && track.category === "LOFI",
-      ) ?? tracks[0];
-    if (focusTrack) {
-      onSelectTrack(focusTrack.id, true);
+    // Also don't hijack playback: only start something when nothing is loaded.
+    if (!currentTrackId) {
+      const focusTrack =
+        tracks.find(
+          (track) => track.source === "youtube" && track.category === "LOFI",
+        ) ?? tracks[0];
+      if (focusTrack) {
+        onSelectTrack(focusTrack.id, true);
+      }
     }
 
     void onSetWindowPinned(true);
     openFullTimerSettings("goal");
   }, [
+    currentTrackId,
     onChangeTimerSettings,
     onSelectTrack,
     onSetWindowPinned,
@@ -468,16 +599,23 @@ export function FocusPlayer({
     let cancelled = false;
 
     void (async () => {
-      const { listen } = await import("@tauri-apps/api/event");
-      const stop = await listen("tray-quick-pomodoro", () => {
-        if (!cancelled) {
-          handleTrayQuickPomodoroRef.current();
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const stop = await listen("tray-quick-pomodoro", () => {
+          if (!cancelled) {
+            handleTrayQuickPomodoroRef.current();
+          }
+        });
+        if (cancelled) {
+          stop();
+        } else {
+          unlisten = stop;
         }
-      });
-      if (cancelled) {
-        stop();
-      } else {
-        unlisten = stop;
+      } catch {
+        // The tray event is an optional convenience: if the listener cannot
+        // be registered, the app must still work. Previously this IIFE was
+        // `void`ed with no catch, so a failure surfaced as an unhandled
+        // rejection on every mount.
       }
     })();
 
@@ -486,8 +624,6 @@ export function FocusPlayer({
       unlisten?.();
     };
   }, []);
-
-  const isBreakPhase = currentPhase === "break";
 
   const handleBreakMiniGoalsChange = useCallback(
     (nextBreakMiniGoals: MiniGoal[]) => {
@@ -509,6 +645,15 @@ export function FocusPlayer({
       });
     },
     [onChangeTimerSettings, onTimerSettingsChange, timerSettings],
+  );
+
+  // Stable identity: an inline arrow here defeated the memo() on
+  // TimerSettings, re-rendering the whole dialog on every 1s timer tick.
+  const handleTimerSettingsUpdate = useCallback(
+    (settings: TimerSettings) => {
+      (onTimerSettingsChange ?? onChangeTimerSettings)?.(settings);
+    },
+    [onChangeTimerSettings, onTimerSettingsChange],
   );
 
   // PERF: stable identities so the memoized HubPanel does not re-render on
@@ -547,7 +692,10 @@ export function FocusPlayer({
     timerSettings.workDurationMinutes,
   ]);
 
-  const windowPinAvailable = true;
+  // Pinning manipulates the native window, so it is only meaningful in the
+  // desktop shell. Hard-coding `true` made the button look functional in
+  // browser/dev mode while clicking it did nothing visible.
+  const windowPinAvailable = isTauriRuntime();
 
   const handleSetFavoriteBursting = useCallback((bursting: boolean) => {
     if (favoriteBurstTimerRef.current !== null) {
@@ -566,6 +714,18 @@ export function FocusPlayer({
   // re-renders on every one-second timer tick.
   const openMobileMenu = useCallback(() => setMobileMenuOpen(true), []);
   const closeMobileMenu = useCallback(() => setMobileMenuOpen(false), []);
+  // Stable identities: an inline arrow here defeats MobileMenu's memo, so the
+  // whole framer-motion tree re-rendered on every 1s timer tick.
+  const openShortcutsModal = useCallback(
+    () => setHotkeysModalOpen(true),
+    [],
+  );
+  const closeShortcutsModal = useCallback(
+    () => setHotkeysModalOpen(false),
+    [],
+  );
+  const openPlaylistModal = useCallback(() => setPlaylistModalOpen(true), []);
+  const closePlaylistModal = useCallback(() => setPlaylistModalOpen(false), []);
   const openMobileTimer = useCallback(() => {
     setMobileMenuOpen(false);
     openFullTimerSettings();
@@ -634,7 +794,10 @@ export function FocusPlayer({
 
   const handleTimerTap = () => {
     timerTapCountRef.current += 1;
-    if (timerTapCountRef.current < CONFETTI_TAP_COUNT) return;
+    if (timerTapCountRef.current < CONFETTI_TAP_COUNT) {
+      void handleTogglePlay();
+      return;
+    }
 
     timerTapCountRef.current = 0;
     setConfettiBurstId((current) => current + 1);
@@ -642,10 +805,15 @@ export function FocusPlayer({
     if (confettiTimerRef.current !== null) {
       window.clearTimeout(confettiTimerRef.current);
     }
+    // Must outlast the CSS animation, not just approximate it:
+    // `timer-confetti-fly` runs 2.2s and each piece adds up to 120ms of
+    // `--confetti-delay`, so the last piece finishes at 2320ms. The old 2000ms
+    // timeout unmounted the overlay mid-flight and the tail popped out of
+    // existence. 2400ms leaves a small margin for the delay.
     confettiTimerRef.current = window.setTimeout(() => {
       confettiTimerRef.current = null;
       setConfettiBursting(false);
-    }, 2_000);
+    }, 2_400);
   };
 
   const shellClasses = [
@@ -655,6 +823,9 @@ export function FocusPlayer({
     windowPinned ? "is-window-pinned" : "",
     favoritesOnly ? "is-favorites-only" : "",
     uiIdle ? "is-ui-idle" : "",
+    // The final-minute halo existed in CSS but nothing ever set this class,
+    // so the countdown never warmed up as the session ran out.
+    isTimerFinalMinute ? "is-timer-final-minute" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -708,7 +879,7 @@ export function FocusPlayer({
         onOpenTimer={openMobileTimer}
         onOpenLibrary={openMobileLibrary}
         onOpenProfiles={openMobileProfiles}
-        onOpenShortcuts={() => setHotkeysModalOpen(true)}
+        onOpenShortcuts={openShortcutsModal}
         onSetFavoritesOnly={onSetFavoritesOnly}
         onVolume={onVolume}
         onSetWindowPinned={onSetWindowPinned}
@@ -719,11 +890,19 @@ export function FocusPlayer({
           className="timer-display"
           role="button"
           tabIndex={0}
-          aria-label={`Timer ${timerLabel}. Activate to open timer settings`}
+          // The label used to promise "Activate to open timer settings" while
+          // `handleTimerTap` only counted towards a confetti burst at 15 taps —
+          // so a screen-reader user activated it and nothing happened. Say what
+          // it actually does.
+          aria-label={`Timer ${timerLabel}. Tap ${CONFETTI_TAP_COUNT} times for a surprise`}
           onClick={handleTimerTap}
           onKeyDown={(event) => {
             if (event.key === "Enter" || event.key === " ") {
               event.preventDefault();
+              // Without this the keypress also bubbled to the global shortcut
+              // listener, so one Space both counted a confetti tap AND toggled
+              // playback.
+              event.stopPropagation();
               handleTimerTap();
             }
           }}
@@ -732,47 +911,21 @@ export function FocusPlayer({
         </div>
 
         {!isBreakPhase ? (
-          timerSettings.goal && !isEditingGoal ? (
-            <button
-              type="button"
-              className="timer-goal-text-btn"
-              onClick={() => openFullTimerSettings("goal")}
-              aria-label={`Główne zadanie: ${timerSettings.goal}. Kliknij, aby edytować`}
-            >
-              {timerSettings.goal}
-            </button>
-          ) : (
-            <form
-              className="timer-goal-inline-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                commitInlineGoal();
-              }}
-            >
-              <input
-                ref={inlineGoalInputRef}
-                type="text"
-                className="timer-goal-input"
-                value={inlineGoalDraft}
-                placeholder={goalPlaceholder}
-                aria-label="Stwórz główne zadanie"
-                maxLength={300}
-                autoFocus
-                onChange={(e) => setInlineGoalDraft(e.target.value)}
-                onBlur={commitInlineGoal}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    commitInlineGoal();
-                  } else if (e.key === "Escape") {
-                    e.preventDefault();
-                    setInlineGoalDraft(timerSettings.goal);
-                    setIsEditingGoal(false);
-                  }
-                }}
-              />
-            </form>
-          )
+          <InlineGoalEditor
+            key={activeProfileId}
+            settings={timerSettings}
+            value={inlineGoalDraft}
+            placeholder={goalPlaceholder}
+            invalid={goalRequiredError}
+            inputRef={inlineGoalInputRef}
+            onValueChange={(value) => {
+              setInlineGoalDraft(value);
+              if (normalizeGoal(value).length >= MIN_GOAL_LENGTH) setGoalRequiredError(false);
+            }}
+            onCommit={commitInlineGoal}
+            onSubmit={handleGoalSubmit}
+            onSettingsChange={handleTimerSettingsUpdate}
+          />
         ) : (
           <div className="timer-goal-break-banner">
             ☕ Korzystaj z przerwy!
@@ -799,9 +952,10 @@ export function FocusPlayer({
             mainGoal={isBreakPhase ? "Czas na Przerwę" : timerSettings.goal}
             userAboutMe={timerSettings.userAboutMe}
             workDurationMinutes={timerSettings.workDurationMinutes}
+            timerKind={timerSettings.kind === "intervals" ? "intervals" : "timer"}
+            breakDurationMinutes={timerSettings.breakDurationMinutes}
             label={isBreakPhase ? "Przerwowe micro-cele" : "Subtasks"}
             isBreakPhase={isBreakPhase}
-            onAddClick={() => openFullTimerSettings("subtask")}
             onChange={
               isBreakPhase ? handleBreakMiniGoalsChange : handleMiniGoalsChange
             }
@@ -812,13 +966,14 @@ export function FocusPlayer({
       <footer className="focus-bottom">
         <TrackMetaDisplay
           currentTrack={currentTrack}
+          isPlaying={isPlaying}
           favoriteTrackIds={favoriteTrackIds}
           favoriteBursting={favoriteBursting}
           categoryStatus={categoryStatus}
           currentCategory={currentCategory}
           hasPlaylist={hasCurrentPlaylist}
-          playlistTrackCount={currentPlaylistTracks.length}
-          onOpenPlaylistModal={() => setPlaylistModalOpen(true)}
+          playlistTrackCount={currentTrack?.source === "spotify" ? undefined : currentPlaylistTracks.length}
+          onOpenPlaylistModal={openPlaylistModal}
           onOpenHub={onOpenHub}
           onToggleFavorite={onToggleFavorite}
           onRequestCategory={handleRequestCategory}
@@ -831,13 +986,15 @@ export function FocusPlayer({
           duration={duration}
           mode={mode}
           playbackRate={playbackRate}
-          onTogglePlay={onTogglePlay}
+          onTogglePlay={handleTogglePlay}
           onNext={onNext}
           onPrevious={onPrevious}
           onSeek={onSeek}
           onPlaybackRateChange={onPlaybackRateChange}
           shuffleEnabled={shuffleEnabled}
           onToggleShuffle={onToggleShuffle}
+          repeatEnabled={repeatEnabled}
+          onToggleRepeat={onToggleRepeat}
         />
 
         <div className="focus-controls focus-stats">
@@ -912,22 +1069,20 @@ export function FocusPlayer({
         compact={timerSettingsCompact}
         initialFocus={timerSettingsFocus}
         onClose={onCloseTimerSettings}
-        onChange={(settings) =>
-          (onTimerSettingsChange ?? onChangeTimerSettings)?.(settings)
-        }
+        onChange={handleTimerSettingsUpdate}
       />
 
       <KeyboardShortcutsModal
         open={hotkeysModalOpen}
-        onClose={() => setHotkeysModalOpen(false)}
+        onClose={closeShortcutsModal}
       />
 
       <PlaylistTracksModal
         open={playlistModalOpen}
-        onClose={() => setPlaylistModalOpen(false)}
+        onClose={closePlaylistModal}
         playlistTitle={
           currentTrack?.playlistTitle ||
-          (currentTrack?.providerKind === "playlist"
+          (currentTrack?.providerKind === "playlist" || currentTrack?.providerKind === "album"
             ? currentTrack.title
             : undefined)
         }

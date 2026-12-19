@@ -1,49 +1,9 @@
-import { useEffect, useRef } from "react";
-import type { RemoteTrackInfo, Track } from "../../types";
-
-interface SpotifyPlayerProps {
-  track: Track | null;
-  playing: boolean;
-  volume: number;
-  seekRequest: { value: number; token: number } | null;
-  onTime: (value: number) => void;
-  onDuration: (value: number) => void;
-  onPlaying: (playing: boolean) => void;
-  onEnded: () => void;
-  onError: (message: string) => void;
-  onTrackChange?: (info: RemoteTrackInfo) => void;
-}
-
-interface SpotifyPlaybackEvent {
-  data?: {
-    duration?: number;
-    isPaused?: boolean;
-    position?: number;
-    playingURI?: string;
-  };
-}
-
-interface SpotifyEmbedController {
-  addListener: (
-    event: string,
-    callback: (event: SpotifyPlaybackEvent) => void,
-  ) => void;
-  pause: () => void | Promise<void>;
-  play: () => void | Promise<void>;
-  seek: (seconds: number) => void | Promise<void>;
-}
-
-interface SpotifyIframeApi {
-  createController: (
-    element: HTMLElement,
-    options: {
-      height: number | string;
-      url: string;
-      width: number | string;
-    },
-    callback: (controller: SpotifyEmbedController) => void,
-  ) => void;
-}
+import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { getSpotifyTrackLink, isTauriRuntime } from "../../lib/audio";
+import type { SpotifyEmbedController, SpotifyIframeApi } from "../../types";
+import { Icon } from "../ui/Icon";
+import type { RemotePlayerProps } from "./RemotePlayer";
 
 declare global {
   interface Window {
@@ -51,11 +11,37 @@ declare global {
   }
 }
 
-let spotifyApiPromise: Promise<SpotifyIframeApi> | null = null;
-let spotifyApi: SpotifyIframeApi | null = null;
+const SPOTIFY_ORIGIN = "https://open.spotify.com";
+const API_URL = `${SPOTIFY_ORIGIN}/embed/iframe-api/v1`;
+const START_IN_SPOTIFY = "Naciśnij odtwarzanie w panelu Spotify.";
+let apiPromise: Promise<SpotifyIframeApi> | undefined;
 
-export function SpotifyPlayer({
-  track,
+export function SpotifyPlayer({ track, playing, onError, ...props }: RemotePlayerProps) {
+  const link = getSpotifyTrackLink(track);
+  const invalid = Boolean(track && !link);
+
+  useEffect(() => {
+    if (invalid) onError("Ten zapisany link Spotify jest nieprawidłowy. Dodaj aktualny link z aplikacji Spotify.");
+  }, [invalid, onError]);
+
+  if (!link) return null;
+  return (
+    <SpotifyEmbed
+      key={link.url}
+      url={link.url}
+      uri={`spotify:${link.providerKind}:${link.providerId}`}
+      isCollection={link.providerKind === "album" || link.providerKind === "playlist" || link.providerKind === "show"}
+      playing={playing}
+      onError={onError}
+      {...props}
+    />
+  );
+}
+
+function SpotifyEmbed({
+  url,
+  uri,
+  isCollection,
   playing,
   volume,
   seekRequest,
@@ -64,235 +50,182 @@ export function SpotifyPlayer({
   onPlaying,
   onEnded,
   onError,
-  onTrackChange,
-}: SpotifyPlayerProps) {
+}: Omit<RemotePlayerProps, "track"> & { url: string; uri: string; isCollection: boolean }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<SpotifyEmbedController | null>(null);
-  const lastSeekTokenRef = useRef<number | null>(null);
-  const lastPlayingUriRef = useRef<string | null>(null);
-  const currentLoadedUrlRef = useRef<string | null>(null);
-  const playbackRef = useRef({ playing, volume });
-  const callbacksRef = useRef({
-    onDuration,
-    onEnded,
-    onError,
-    onPlaying,
-    onTime,
-    onTrackChange,
-  });
+  const lastCommandRef = useRef<boolean | null>(null);
+  const playbackRef = useRef({ playing: false, position: 0, duration: 0, ended: false });
+  const lastSeekRef = useRef(seekRequest?.value === 0 ? seekRequest.token : undefined);
+  const latest = useRef({ playing, onTime, onDuration, onPlaying, onEnded, onError });
+  latest.current = { playing, onTime, onDuration, onPlaying, onEnded, onError };
 
-  playbackRef.current = { playing, volume };
-  callbacksRef.current = {
-    onDuration,
-    onEnded,
-    onError,
-    onPlaying,
-    onTime,
-    onTrackChange,
-  };
-
-  useEffect(() => {
-    if (!track?.url || !hostRef.current) {
-      controllerRef.current = null;
-      currentLoadedUrlRef.current = null;
-      return;
-    }
-
-    // If already playing this exact embed URL, don't recreate the iframe.
-    // Strict URL equality only — substring matching could reuse the wrong
-    // embed for a different track.
-    if (
-      controllerRef.current &&
-      currentLoadedUrlRef.current === track.url
-    ) {
-      return;
-    }
-
-    let disposed = false;
-    const host = hostRef.current;
-    host.replaceChildren();
-    controllerRef.current = null;
-    lastSeekTokenRef.current = null;
-    currentLoadedUrlRef.current = track.url;
-    const embedHeight =
-      track.providerKind === "playlist" || track.providerKind === "album"
-        ? 352
-        : 80;
-    // Fallback iframe first (offline/slow API); the controller replaces it
-    // via replaceChildren, never appending a second player.
-    appendSpotifyFallback(host, track, embedHeight);
-
-    void loadSpotifyApi()
-      .then((api) => {
-        if (disposed || !hostRef.current) return;
-        // Replace fallback (or empty host) so we never run two players.
-        hostRef.current.replaceChildren();
-
-        api.createController(
-          hostRef.current,
-          {
-            height: embedHeight,
-            url: track.url!,
-            width: "100%",
-          },
-          (controller) => {
-            if (disposed) return;
-            controllerRef.current = controller;
-            controller.addListener("playback_update", (event) => {
-              const data = event.data ?? {};
-              const duration = millisecondsToSeconds(data.duration ?? 0);
-              const position = millisecondsToSeconds(data.position ?? 0);
-              if (duration > 0) {
-                callbacksRef.current.onDuration(duration);
-                callbacksRef.current.onTime(Math.min(position, duration));
-              }
-
-              if (typeof data.isPaused === "boolean") {
-                callbacksRef.current.onPlaying(!data.isPaused);
-              }
-
-              if (
-                data.playingURI &&
-                data.playingURI !== lastPlayingUriRef.current
-              ) {
-                lastPlayingUriRef.current = data.playingURI;
-                callbacksRef.current.onTrackChange?.({
-                  uri: data.playingURI,
-                });
-              }
-            });
-
-            if (playbackRef.current.playing) {
-              void Promise.resolve(controller.play()).catch((error: unknown) => {
-                callbacksRef.current.onError(
-                  error instanceof Error ? error.message : String(error),
-                );
-              });
-            }
-          },
-        );
-      })
-      .catch((error: unknown) => {
-        if (!host.querySelector("iframe")) {
-          callbacksRef.current.onError(
-            error instanceof Error ? error.message : String(error),
-          );
-        }
-      });
-
-    return () => {
-      disposed = true;
-      controllerRef.current = null;
-      currentLoadedUrlRef.current = null;
-      host.replaceChildren();
-    };
-  }, [track?.id, track?.url, track?.providerId]);
-
-  useEffect(() => {
-    const controller = controllerRef.current;
-    if (!controller) return;
-    const action = playing ? controller.play() : controller.pause();
-    void Promise.resolve(action).catch((error: unknown) => {
-      callbacksRef.current.onError(
-        error instanceof Error ? error.message : String(error),
-      );
-    });
-  }, [playing]);
+  const [status, setStatus] = useState<"loading" | "ready" | "manual">("loading");
+  const [needsClick, setNeedsClick] = useState(false);
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    const iframe = host.querySelector<HTMLIFrameElement>("iframe");
-    if (iframe?.contentWindow) {
-      iframe.contentWindow.postMessage(
-        { command: "set_volume", value: Math.round(volume * 100) },
-        "https://open.spotify.com",
-      );
-    }
-  }, [volume]);
+    // Spotify replaces the target with its iframe. Keep React's host mounted.
+    const target = host.appendChild(document.createElement("div"));
+    const height = host.clientHeight || (isCollection ? 152 : 80);
+    let active = true;
+
+    const useManualPlayer = () => {
+      if (!active) return;
+      active = false;
+      window.clearTimeout(timeout);
+      controllerRef.current?.destroy();
+      controllerRef.current = null;
+      const iframe = document.createElement("iframe");
+      iframe.title = "Odtwarzacz Spotify";
+      iframe.allow = "autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture";
+      iframe.src = `${SPOTIFY_ORIGIN}/embed${new URL(url).pathname}`;
+      host.replaceChildren(iframe);
+      setStatus("manual");
+    };
+
+    const timeout = window.setTimeout(useManualPlayer, 12000);
+    void loadSpotifyApi().then((api) => {
+      if (!active) return;
+      api.createController(target, { width: "100%", height, uri }, (controller) => {
+        if (!active) {
+          controller.destroy();
+          return;
+        }
+        controllerRef.current = controller;
+        const iframe = host.querySelector("iframe");
+        if (iframe) {
+          iframe.title = "Odtwarzacz Spotify";
+          iframe.loading = "eager";
+        }
+        controller.addListener("ready", () => {
+          if (!active) return;
+          window.clearTimeout(timeout);
+          setStatus("ready");
+        });
+        controller.addListener("playback_update", ({ data }) => {
+          if (!active || !data) return;
+          const previous = playbackRef.current;
+          const duration = spotifySeconds(data.duration);
+          const position = spotifySeconds(data.position);
+          const callbacks = latest.current;
+          if (duration > 0) {
+            callbacks.onDuration(duration);
+            callbacks.onTime(Math.min(position, duration));
+          }
+          if (typeof data.isPaused !== "boolean" || data.isBuffering) return;
+          const playingNow = !data.isPaused;
+          const atEnd = duration > 0 && position >= duration - 0.25;
+          const resetAtEnd = position === 0 && previous.duration > 0 &&
+            previous.position >= previous.duration - 1.25;
+          const ended = !isCollection && !playingNow && previous.playing && (atEnd || resetAtEnd);
+          playbackRef.current = { playing: playingNow, position, duration, ended: ended || (!playingNow && previous.ended) };
+          // Ignore the initial paused update while the first play is pending.
+          if (playingNow === previous.playing) return;
+          lastCommandRef.current = playingNow;
+          if (playingNow) setNeedsClick(false);
+          callbacks.onPlaying(playingNow);
+          if (ended) callbacks.onEnded();
+        });
+      });
+    }).catch(useManualPlayer);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+      controllerRef.current?.destroy();
+      controllerRef.current = null;
+      host.replaceChildren();
+    };
+  }, [isCollection, uri, url]);
 
   useEffect(() => {
     const controller = controllerRef.current;
-    if (!controller || !seekRequest || seekRequest.token === lastSeekTokenRef.current) {
+    if (status === "manual" && playing) {
+      latest.current.onPlaying(false);
+    }
+    if (status !== "ready" || !controller || lastCommandRef.current === playing) return;
+    lastCommandRef.current = playing;
+    if (!playing) {
+      controller.pause();
       return;
     }
-    lastSeekTokenRef.current = seekRequest.token;
-    void Promise.resolve(controller.seek(seekRequest.value)).catch((error: unknown) => {
-      callbacksRef.current.onError(
-        error instanceof Error ? error.message : String(error),
-      );
-    });
-  }, [seekRequest]);
+    controller.resume();
+    const timeout = window.setTimeout(() => {
+      if (playbackRef.current.playing) return;
+      setNeedsClick(true);
+      latest.current.onPlaying(false);
+    }, 5000);
+    return () => window.clearTimeout(timeout);
+  }, [playing, status]);
+
+  useEffect(() => {
+    if (status !== "ready") return;
+    hostRef.current?.querySelector("iframe")?.contentWindow?.postMessage(
+      { command: "set_volume", value: Math.round(Math.min(1, Math.max(0, volume)) * 100) },
+      SPOTIFY_ORIGIN,
+    );
+  }, [status, volume]);
+
+  useEffect(() => {
+    const controller = controllerRef.current;
+    if (status !== "ready" || !controller || !seekRequest || lastSeekRef.current === seekRequest.token) return;
+    lastSeekRef.current = seekRequest.token;
+    if (seekRequest.value === 0 && latest.current.playing && playbackRef.current.ended) {
+      controller.restart();
+    } else {
+      controller.seek(seekRequest.value);
+    }
+  }, [seekRequest, status]);
+
+  function handleOpenSpotify(event: MouseEvent<HTMLAnchorElement>) {
+    if (isTauriRuntime()) {
+      event.preventDefault();
+      void openUrl(url).catch(() => latest.current.onError("Nie udało się otworzyć Spotify."));
+    }
+    controllerRef.current?.pause();
+    const iframe = status === "manual" ? hostRef.current?.querySelector("iframe") : null;
+    if (iframe) iframe.src = iframe.src;
+    onPlaying(false);
+  }
 
   return (
-    <div
-      ref={hostRef}
-      className={
-        track?.providerKind === "playlist" || track?.providerKind === "album"
-          ? "remote-player-host remote-player-host--spotify remote-player-host--spotify-playlist"
-          : "remote-player-host remote-player-host--spotify"
-      }
-    />
+    <section
+      aria-label="Spotify"
+      className={`remote-player-host remote-player-host--spotify${isCollection ? " remote-player-host--spotify-playlist" : ""}`}
+    >
+      <div ref={hostRef} className="spotify-embed-frame" />
+      {needsClick || status === "manual" ? <p role="status">{START_IN_SPOTIFY}</p> : null}
+      <a href={url} target="_blank" rel="noreferrer" onClick={handleOpenSpotify}>
+        <Icon name="share" size={14} />
+        {isCollection ? "Otwórz całość w Spotify" : "Pełny utwór w Spotify"}
+      </a>
+    </section>
   );
 }
 
-function millisecondsToSeconds(value: number): number {
-  return Math.max(0, value) / 1000;
-}
-
-function appendSpotifyFallback(
-  host: HTMLElement,
-  track: Track,
-  height: number,
-): void {
-  if (!track.providerKind || !track.providerId) return;
-  const iframe = document.createElement("iframe");
-  iframe.title = "Spotify player";
-  iframe.allow = "autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture";
-  iframe.loading = "lazy";
-  iframe.height = String(height);
-  iframe.width = "100%";
-  iframe.frameBorder = "0";
-  iframe.src = `https://open.spotify.com/embed/${track.providerKind}/${encodeURIComponent(track.providerId)}?utm_source=generator`;
-  host.appendChild(iframe);
+function spotifySeconds(value: number | undefined): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.max(0, value / 1000) : 0;
 }
 
 function loadSpotifyApi(): Promise<SpotifyIframeApi> {
-  if (spotifyApi) return Promise.resolve(spotifyApi);
-  if (spotifyApiPromise) return spotifyApiPromise;
-
-  spotifyApiPromise = new Promise<SpotifyIframeApi>((resolve, reject) => {
-    const existingScript = document.querySelector(
-      'script[src="https://open.spotify.com/embed/iframe-api/v1"]',
-    );
-    const previousReady = window.onSpotifyIframeApiReady;
-
-    window.onSpotifyIframeApiReady = (api) => {
-      previousReady?.(api);
-      spotifyApi = api;
-      resolve(api);
-    };
-
-    if (existingScript) return;
-
+  if (apiPromise) return apiPromise;
+  apiPromise = new Promise<SpotifyIframeApi>((resolve, reject) => {
     const script = document.createElement("script");
-    script.src = "https://open.spotify.com/embed/iframe-api/v1";
+    const previousReady = window.onSpotifyIframeApiReady;
+    window.onSpotifyIframeApiReady = (api) => {
+      resolve(api);
+      previousReady?.(api);
+    };
+    script.src = API_URL;
     script.async = true;
     script.onerror = () => {
-      spotifyApiPromise = null;
-      reject(new Error("Could not load the Spotify player."));
+      window.onSpotifyIframeApiReady = previousReady;
+      script.remove();
+      apiPromise = undefined;
+      reject(new Error("Could not load Spotify iframe API."));
     };
     document.head.appendChild(script);
   });
-
-  // Reset cached rejection so a transient network failure doesn't block
-  // the player forever.
-  spotifyApiPromise.then(
-    () => undefined,
-    () => {
-      spotifyApiPromise = null;
-    },
-  );
-
-  return spotifyApiPromise;
+  return apiPromise;
 }

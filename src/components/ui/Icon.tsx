@@ -93,11 +93,7 @@ const icons: Record<IconName, ReactElement> = {
     </>
   ),
   gauge: (
-    <>
-      <path d="M12 14l3.5-3.5" />
-      <path d="M4 14a8 8 0 1 1 16 0" />
-      <circle cx="12" cy="14" r="1.2" fill="currentColor" />
-    </>
+    <path d="M5.1 18a9 9 0 1 1 13.8 0H5.1ZM12 14l3-4" />
   ),
   grip: (
     <>
@@ -121,11 +117,7 @@ const icons: Record<IconName, ReactElement> = {
     <path d="M7.2 8.4c-2.4 0-4.2 1.5-4.2 3.6s1.8 3.6 4.2 3.6c2.1 0 3.4-1.6 4.8-3.6 1.4-2 2.7-3.6 4.8-3.6 2.4 0 4.2 1.5 4.2 3.6s-1.8 3.6-4.2 3.6c-2.1 0-3.4-1.6-4.8-3.6-1.4-2-2.7-3.6-4.8-3.6Z" />
   ),
   intervals: (
-    <>
-      <circle cx="12" cy="12" r="8.4" />
-      <path d="M12 7.5v4.7l2.6 1.5" />
-      <path d="M18.6 4.8v2.8M18.6 7.6h2.8" />
-    </>
+    <path d="M20 10a8 8 0 0 0-13.7-4.7L4 8m0-4v4h4m-4 6a8 8 0 0 0 13.7 4.7L20 16m0 4v-4h-4m-4-8v4l2 1" />
   ),
   keyboard: (
     <>
@@ -134,11 +126,7 @@ const icons: Record<IconName, ReactElement> = {
     </>
   ),
   library: (
-    <>
-      <circle cx="12" cy="12" r="9" />
-      <circle cx="12" cy="12" r="2.6" />
-      <path d="M12 6.4a5.6 5.6 0 0 1 4.8 2.7" />
-    </>
+    <path d="M4 5h4v14H4zm8 0v14m3-13 3.8-1 3 13-3.8 1z" />
   ),
   "music-library": (
     <>
@@ -182,29 +170,22 @@ const icons: Record<IconName, ReactElement> = {
   ),
   next: (
     <>
-      <path d="m8 6 6 6-6 6" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="m14 6 6 6-6 6" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="m6 6 9 6-9 6z" fill="currentColor" />
+      <path d="M18 6v12" />
     </>
   ),
   previous: (
     <>
-      <path d="m16 6-6 6 6 6" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="m10 6-6 6 6 6" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="m18 6-9 6 9 6z" fill="currentColor" />
+      <path d="M6 6v12" />
     </>
   ),
   pause: (
-    <>
-      <rect x="6" y="5" width="4" height="14" rx="1.5" />
-      <rect x="14" y="5" width="4" height="14" rx="1.5" />
-    </>
+    <path d="M8 6v12m8-12v12" strokeWidth="3.6" />
   ),
-  play: <path d="M7 4.5v15l12-7.5Z" />,
+  play: <path d="M8 5.5v13l11-6.5Z" fill="currentColor" />,
   pin: (
-    <>
-      <path d="M8.4 4.5h7.2l-.8 4.1 2.8 2.8v1.6H6.4v-1.6l2.8-2.8Z" />
-      <path d="M12 13v7.6" />
-      <path d="m9.6 20.6 2.4-2.4 2.4 2.4" />
-    </>
+    <path d="m15.5 3.5 5 5-2.5 1-3 3 .5 3-1.5 1.5-6-6 1.5-1.5 3 .5 3-3 1-2.5ZM11 14l-6.5 6.5" />
   ),
   plus: <path d="M12 5v14M5 12h14" />,
   refresh: (
@@ -214,21 +195,10 @@ const icons: Record<IconName, ReactElement> = {
     </>
   ),
   repeat: (
-    <>
-      <path d="M17 2v4H3v6" />
-      <path d="m14 5 3-3 3 3" />
-      <path d="M7 22v-4h14v-6" />
-      <path d="m10 19-3 3-3-3" />
-    </>
+    <path d="m16 3 4 4-4 4m4-4H7a3 3 0 0 0-3 3v1m4 10-4-4 4-4m-4 4h13a3 3 0 0 0 3-3v-1" />
   ),
   shuffle: (
-    <>
-      <path d="M4 7h2c1.5 0 2.4.6 3.4 2l5.2 6.9c.9 1.2 1.8 2 3.4 2H20" />
-      <path d="m17 15 3 3-3 3" />
-      <path d="M4 18h2c1.5 0 2.4-.6 3.4-2l1.3-1.7" />
-      <path d="m14.6 9.7 1.4-1.7c.9-1.2 1.8-2 3.4-2H20" />
-      <path d="m17 3 3 3-3 3" />
-    </>
+    <path d="M4 7h2c1.8 0 2.8 1 4 2.6l4 4.8c1.2 1.6 2.2 2.6 4 2.6h2m-3-3 3 3-3 3M4 17h2c1.8 0 2.8-1 4-2.6m4-4.8c1.2-1.6 2.2-2.6 4-2.6h2m-3-3 3 3-3 3" />
   ),
   share: (
     <>
@@ -281,7 +251,16 @@ export function Icon({
   size = 18,
   className = "",
   ...rest
-}: IconProps): ReactElement {
+}: IconProps): ReactElement | null {
+  const shape = icons[name];
+  if (!shape) {
+    // Previously this rendered an empty, invisible <svg> with no diagnostic.
+    if (import.meta.env.DEV) {
+      console.error(`<Icon>: unknown icon name "${name}"`);
+    }
+    return null;
+  }
+
   return (
     <svg
       className={`icon-svg icon-${name} ${className}`.trim()}
@@ -293,10 +272,12 @@ export function Icon({
       strokeWidth={2}
       strokeLinecap="round"
       strokeLinejoin="round"
+      // Keep the SVG out of the legacy/embedded focus order.
+      focusable="false"
       aria-hidden="true"
       {...rest}
     >
-      {icons[name]}
+      {shape}
     </svg>
   );
 }

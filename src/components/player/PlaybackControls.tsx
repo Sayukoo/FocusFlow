@@ -10,12 +10,14 @@ interface PlaybackControlsProps {
   mode?: FocusMode;
   playbackRate?: number;
   shuffleEnabled?: boolean;
+  repeatEnabled?: boolean;
   onTogglePlay: () => void | Promise<void>;
   onNext: () => void | Promise<void>;
   onPrevious: () => void | Promise<void>;
   onSeek: (seconds: number) => void;
   onPlaybackRateChange?: (rate: number) => void;
   onToggleShuffle?: () => void;
+  onToggleRepeat?: () => void;
 }
 
 // PERF: memo — re-renders only when playback state/progress actually changes,
@@ -27,12 +29,14 @@ export const PlaybackControls = memo(function PlaybackControls({
   mode,
   playbackRate = 1.0,
   shuffleEnabled = false,
+  repeatEnabled = false,
   onTogglePlay,
   onNext,
   onPrevious,
   onSeek,
   onPlaybackRateChange,
   onToggleShuffle,
+  onToggleRepeat,
 }: PlaybackControlsProps): ReactElement {
   const [speedPopoverOpen, setSpeedPopoverOpen] = useState(false);
   const speedRef = useRef<HTMLDivElement>(null);
@@ -44,8 +48,27 @@ export const PlaybackControls = memo(function PlaybackControls({
         setSpeedPopoverOpen(false);
       }
     };
+    // The popover only closed on an outside click, so Escape did nothing —
+    // and the global shortcut handler ignores Escape whenever an overlay is
+    // open, leaving it stuck open with no keyboard way out.
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setSpeedPopoverOpen(false);
+        // Return focus to the trigger so the keyboard user is not dropped on
+        // <body> with the popover just closed under them.
+        speedRef.current
+          ?.querySelector<HTMLButtonElement>(".speed-btn")
+          ?.focus({ preventScroll: true });
+      }
+    };
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown, true);
+    };
   }, [speedPopoverOpen]);
 
   const seekPercent =
@@ -115,6 +138,36 @@ export const PlaybackControls = memo(function PlaybackControls({
               <Icon name="next" size={18} />
             </button>
           </KaTeXTooltip>
+          {onToggleRepeat ? (
+            <KaTeXTooltip
+              formula={
+                repeatEnabled
+                  ? "\\text{Powtarzanie utworu: włączone}"
+                  : "\\text{Powtarzanie utworu: wyłączone}"
+              }
+            >
+              <button
+                type="button"
+                className={
+                  repeatEnabled
+                    ? "transport-btn repeat-btn is-active"
+                    : "transport-btn repeat-btn"
+                }
+                aria-label={
+                  repeatEnabled ? "Disable repeat" : "Enable repeat"
+                }
+                aria-pressed={repeatEnabled}
+                title={
+                  repeatEnabled
+                    ? "Powtarzanie utworu: włączone"
+                    : "Powtarzanie utworu: wyłączone"
+                }
+                onClick={onToggleRepeat}
+              >
+                <Icon name="repeat" size={18} />
+              </button>
+            </KaTeXTooltip>
+          ) : null}
 
           {(isEnergizing || onPlaybackRateChange) && (
             <div className="speed-control-container" ref={speedRef}>
@@ -132,7 +185,17 @@ export const PlaybackControls = memo(function PlaybackControls({
               </KaTeXTooltip>
 
               {speedPopoverOpen && (
-                <div className="speed-popover" role="menu" aria-label="Playback speed">
+                /* Not a `role="menu"`: this popover has a non-item title div,
+                   a plain wrapper div around the buttons, and no roving
+                   tabindex or arrow-key handling — all of which `menu` /
+                   `menuitemradio` require. Toggle buttons with `aria-pressed`
+                   describe the actual widget and stay fully keyboard-operable
+                   through normal Tab. */
+                <div
+                  className="speed-popover"
+                  role="group"
+                  aria-label="Playback speed"
+                >
                   <div className="speed-popover-title">Prędkość odtwarzania</div>
                   <div className="speed-options">
                     {PLAYBACK_RATES.map((rate) => {
@@ -143,8 +206,7 @@ export const PlaybackControls = memo(function PlaybackControls({
                           key={rate}
                           type="button"
                           className={`speed-option ${isSelected ? "is-selected" : ""}`}
-                          role="menuitemradio"
-                          aria-checked={isSelected}
+                          aria-pressed={isSelected}
                           onClick={() => {
                             onPlaybackRateChange?.(rate);
                             setSpeedPopoverOpen(false);

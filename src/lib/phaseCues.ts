@@ -36,6 +36,40 @@ function getAudioContext(): AudioContext | null {
   return sharedAudioContext;
 }
 
+/**
+ * Drop the shared context so the next cue builds a fresh one.
+ *
+ * `getAudioContext` only ever recreated a CLOSED context. A context left in
+ * "suspended" by the WebView autoplay policy (or by the window being hidden to
+ * the tray) stayed cached forever, so once its `resume()` rejected — the
+ * rejection was swallowed — every later `resume()` attempt failed the same way
+ * and `playSoftPhaseChime` / `playMiniGoalCompletionChime` returned silently
+ * for the rest of the session. Rebuilding turns a permanent silent failure into
+ * a self-healing one.
+ */
+function discardAudioContext(): void {
+  const context = sharedAudioContext;
+  sharedAudioContext = null;
+  if (!context) return;
+  void context.close().catch(() => {
+    // Already closed or closing; nothing to recover.
+  });
+}
+
+/** Resume a suspended context, rebuilding it if the resume is refused. */
+async function ensureAudioContextRunning(): Promise<AudioContext | null> {
+  const context = getAudioContext();
+  if (!context) return null;
+  if (context.state !== "suspended") return context;
+  try {
+    await context.resume();
+  } catch {
+    discardAudioContext();
+    return null;
+  }
+  return context;
+}
+
 function toneSequence(kind: CueKind): Array<{ frequency: number; start: number; duration: number }> {
   if (kind === "break") {
     return [
@@ -60,16 +94,8 @@ export async function playSoftPhaseChime(
   kind: CueKind,
   volume = 0.72,
 ): Promise<void> {
-  const context = getAudioContext();
+  const context = await ensureAudioContextRunning();
   if (!context) return;
-
-  try {
-    if (context.state === "suspended") {
-      await context.resume();
-    }
-  } catch {
-    return;
-  }
 
   const now = context.currentTime;
   const gainLevel = Math.min(0.18, Math.max(0.04, volume * 0.16));
@@ -98,16 +124,8 @@ export async function playSoftPhaseChime(
 export async function playMiniGoalCompletionChime(
   volume = 0.65,
 ): Promise<void> {
-  const context = getAudioContext();
+  const context = await ensureAudioContextRunning();
   if (!context) return;
-
-  try {
-    if (context.state === "suspended") {
-      await context.resume();
-    }
-  } catch {
-    return;
-  }
 
   const now = context.currentTime;
   const gainLevel = Math.min(0.2, Math.max(0.04, volume * 0.18));
@@ -205,10 +223,12 @@ export function speakPhaseCue(
     let finished = false;
     let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
 
+    let speakTimer: ReturnType<typeof setTimeout> | null = null;
     const finish = (played: boolean) => {
       if (finished) return;
       finished = true;
       if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (speakTimer) clearTimeout(speakTimer);
       if (activeVoiceResolve === finish) activeVoiceResolve = null;
       resolve(played);
     };
@@ -230,20 +250,26 @@ export function speakPhaseCue(
     timeoutTimer = setTimeout(() => finish(false), 15_000);
     activeVoiceResolve = finish;
 
-    try {
-      window.speechSynthesis.speak(utterance);
-      const isTestEnv =
-        typeof globalThis !== "undefined" &&
-        (Boolean((globalThis as unknown as { __VITEST__?: boolean }).__VITEST__) ||
-          Boolean((globalThis as unknown as { vitest?: unknown }).vitest));
-
-      if (isTestEnv) {
-        queueMicrotask(() => utterance.onend?.(new Event("end") as SpeechSynthesisEvent));
+    // Hand `speak` to a LATER macrotask than `stopActiveVoice`'s `cancel()`.
+    //
+    // `stopActiveVoice()` runs synchronously just above, and Chromium drops an
+    // utterance queued in the same task as a pending `cancel()` — firing
+    // NEITHER `onend` NOR `onerror`. The cue then never played, and because
+    // `announcePhaseTransition` awaits this promise with `onVoiceEnd` in a
+    // `finally`, `restoreMusic` was not reached either: `duckingMultiplier`
+    // stayed at 0.2 and the music played at 20% volume for the whole 15s safety
+    // timeout. Deferring lets the cancel settle first, and the timeout still
+    // covers a genuine hang.
+    speakTimer = setTimeout(() => {
+      speakTimer = null;
+      // Already superseded by `stopActiveVoice` before we got here.
+      if (finished) return;
+      try {
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        finish(false);
       }
-    } catch {
-      if (timeoutTimer) clearTimeout(timeoutTimer);
-      finish(false);
-    }
+    }, 0);
   });
 }
 
@@ -260,36 +286,53 @@ export async function playVoicePackCue(
 
   return new Promise((resolve) => {
     let settled = false;
-    let audio: HTMLAudioElement;
+    let audio: HTMLAudioElement | undefined;
     const finish = (played: boolean) => {
       if (settled) return;
       settled = true;
-      if (activeVoiceAudio === audio) activeVoiceAudio = null;
+      if (audio && activeVoiceAudio === audio) activeVoiceAudio = null;
       if (activeVoiceResolve === finish) activeVoiceResolve = null;
       resolve(played);
     };
-    const source =
-      typeof window === "undefined" ? url : new URL(url, window.location.href).href;
-    audio = new Audio(source);
-    activeVoiceAudio = audio;
+    let source: string;
+    try {
+      source =
+        typeof window === "undefined" ? url : new URL(url, window.location.href).href;
+      audio = new Audio(source);
+    } catch {
+      // A malformed asset path or a WebView that refuses `new Audio` used to
+      // REJECT this promise, which the caller discards with `void` — an
+      // unhandled rejection in the console on every phase transition.
+      finish(false);
+      return;
+    }
+    const element = audio;
+    activeVoiceAudio = element;
     activeVoiceResolve = finish;
-    audio.preload = "auto";
-    audio.volume = Math.min(1, Math.max(0, volume));
-    audio.addEventListener(
+    element.preload = "auto";
+    element.volume = Math.min(1, Math.max(0, volume));
+    element.addEventListener(
       "ended",
       () => finish(true),
       { once: true },
     );
-    audio.addEventListener(
+    element.addEventListener(
       "error", () => finish(false),
       { once: true },
     );
-    void audio.play().then(
+    void element.play().then(
       () => undefined,
       () => finish(false),
     );
   });
 }
+
+/**
+ * Monotonic token for in-flight cues. `announcePhaseTransition` suspends on
+ * the chime before it reaches `stopActiveVoice()`, so two transitions landing
+ * close together used to interleave and cut a spoken cue off mid-sentence.
+ */
+let cueSequence = 0;
 
 export async function announcePhaseTransition(
   options: PhaseCueOptions,
@@ -306,10 +349,14 @@ export async function announcePhaseTransition(
     volume = 0.72,
   } = options;
 
+  const sequence = ++cueSequence;
+  const isCurrent = () => sequence === cueSequence;
+
   if (soundEnabled) {
     await playSoftPhaseChime(phase, volume);
   }
-  if (!voiceEnabled) return;
+  // A newer cue took over while we were playing the chime.
+  if (!isCurrent() || !voiceEnabled || (phase === "work" && cycleIndex <= 0)) return;
 
   onVoiceStart?.();
   try {
@@ -319,7 +366,7 @@ export async function announcePhaseTransition(
       volume,
       cycleIndex,
     );
-    if (played) return;
+    if (played || !isCurrent()) return;
 
     await speakPhaseCue(phase, breakDurationMinutes);
   } finally {

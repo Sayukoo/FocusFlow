@@ -10,9 +10,14 @@ import {
   type ProfileStore,
 } from "../lib/profiles";
 
-function profileMapsEqual(
-  left: Record<string, string[]>,
-  right: Record<string, string[]>,
+/**
+ * Shallow-compares two string->string maps (`Record<string, string>`) or two
+ * string->string[] maps, depending on T. Used for the track/favourite maps AND
+ * for `userProfileOverrides` (which is Record<string, string>).
+ */
+function profileMapsEqual<T extends string | string[]>(
+  left: Record<string, T>,
+  right: Record<string, T>,
 ): boolean {
   const leftKeys = Object.keys(left);
   const rightKeys = Object.keys(right);
@@ -22,10 +27,13 @@ function profileMapsEqual(
     if (!(key in right)) return false;
     const leftValues = left[key] ?? [];
     const rightValues = right[key] ?? [];
-    return (
-      leftValues.length === rightValues.length &&
-      leftValues.every((value, index) => value === rightValues[index])
-    );
+    if (Array.isArray(leftValues) && Array.isArray(rightValues)) {
+      return (
+        leftValues.length === rightValues.length &&
+        leftValues.every((value, index) => value === rightValues[index])
+      );
+    }
+    return leftValues === rightValues;
   });
 }
 
@@ -53,7 +61,14 @@ function profileStoresEqual(left: ProfileStore, right: ProfileStore): boolean {
 
   return (
     profileMapsEqual(left.trackIdsByProfile, right.trackIdsByProfile) &&
-    profileMapsEqual(left.favoriteIdsByProfile, right.favoriteIdsByProfile)
+    profileMapsEqual(left.favoriteIdsByProfile, right.favoriteIdsByProfile) &&
+    // `userProfileOverrides` MUST be compared: moving a track to the profile
+    // it is already in changes only the override, so without this the
+    // early-return below discarded the user's manual assignment entirely.
+    profileMapsEqual(
+      left.userProfileOverrides ?? {},
+      right.userProfileOverrides ?? {},
+    )
   );
 }
 

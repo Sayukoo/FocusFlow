@@ -10,13 +10,154 @@ import {
   getTodayStats,
   getWeeklyFocusStats,
   loadAnalyticsStore,
+  loadDailyGoalMinutes,
+  mergeAnalyticsStores,
   recordCompletedSession,
   saveAnalyticsStore,
+  saveDailyGoalMinutes,
+  ANALYTICS_STORAGE_KEYS,
+  type FocusAnalyticsStore,
 } from "./analytics";
 
 describe("analytics module", () => {
   beforeEach(() => {
     localStorage.clear();
+  });
+
+  describe("mergeAnalyticsStores", () => {
+    it("takes the per-day maximum across stores, recovering the larger count", () => {
+      // Every field in a DailyFocusRecord is monotonically non-decreasing
+      // within a date, so a later store can never legitimately hold a smaller
+      // figure. "First store wins" therefore only ever lost data: a canonical
+      // store holding 3 sessions today plus a pre-rename legacy key holding 5
+      // merged to 3, and `loadAnalyticsStore` then persisted that 3 — making
+      // the 5 permanently unreadable behind the canonical key.
+      const canonical = {
+        version: 1 as const,
+        history: {
+          "2026-09-29": {
+            date: "2026-09-29",
+            focusTimeSeconds: 300,
+            sessionsCount: 3,
+          },
+        },
+      };
+      const legacy = {
+        version: 1 as const,
+        history: {
+          "2026-09-29": {
+            date: "2026-09-29",
+            focusTimeSeconds: 500,
+            sessionsCount: 5,
+          },
+          "2026-09-28": {
+            date: "2026-09-28",
+            focusTimeSeconds: 600,
+            sessionsCount: 4,
+          },
+        },
+      };
+
+      const merged = mergeAnalyticsStores(canonical, legacy);
+      expect(merged.history["2026-09-29"].sessionsCount).toBe(5);
+      expect(merged.history["2026-09-29"].focusTimeSeconds).toBe(500);
+      // Days only the legacy store knows about are still recovered.
+      expect(merged.history["2026-09-28"].sessionsCount).toBe(4);
+    });
+
+    it("keeps the canonical figure when it is already the larger one", () => {
+      const merged = mergeAnalyticsStores(
+        {
+          version: 1 as const,
+          history: {
+            "2026-09-29": {
+              date: "2026-09-29",
+              focusTimeSeconds: 900,
+              sessionsCount: 6,
+            },
+          },
+        },
+        {
+          version: 1 as const,
+          history: {
+            "2026-09-29": {
+              date: "2026-09-29",
+              focusTimeSeconds: 500,
+              sessionsCount: 3,
+            },
+          },
+        },
+      );
+      expect(merged.history["2026-09-29"]).toEqual({
+        date: "2026-09-29",
+        focusTimeSeconds: 900,
+        sessionsCount: 6,
+      });
+    });
+
+    it("merging is idempotent, so the write-back in loadAnalyticsStore is safe", () => {
+      // loadAnalyticsStore persists the merged result. That is only harmless
+      // because a second merge reproduces it exactly rather than shrinking it.
+      const stores = [
+        {
+          version: 1 as const,
+          history: {
+            "2026-09-28": {
+              date: "2026-09-28",
+              focusTimeSeconds: 600,
+              sessionsCount: 4,
+            },
+          },
+        },
+        {
+          version: 1 as const,
+          history: {
+            "2026-09-28": {
+              date: "2026-09-28",
+              focusTimeSeconds: 300,
+              sessionsCount: 3,
+            },
+            "2026-09-29": {
+              date: "2026-09-29",
+              focusTimeSeconds: 500,
+              sessionsCount: 5,
+            },
+          },
+        },
+      ];
+      const once = mergeAnalyticsStores(...(stores as FocusAnalyticsStore[]));
+      const twice = mergeAnalyticsStores(once, ...(stores as FocusAnalyticsStore[]));
+      expect(twice).toEqual(once);
+    });
+  });
+
+  describe("daily goal persistence", () => {
+    it("never persists NaN from a non-finite input", () => {
+      // Regression: Math.max/min propagate NaN, which was stored as the
+      // literal text "NaN" and permanently broke the goal bar.
+      saveDailyGoalMinutes(Number.NaN);
+      expect(localStorage.getItem("brainfm.daily_goal_mins")).toBeNull();
+      expect(Number.isFinite(loadDailyGoalMinutes())).toBe(true);
+    });
+
+    it("clamps out-of-range values instead of storing them raw", () => {
+      saveDailyGoalMinutes(0);
+      expect(loadDailyGoalMinutes()).toBe(15);
+      saveDailyGoalMinutes(99999);
+      expect(loadDailyGoalMinutes()).toBe(24 * 60);
+    });
+  });
+
+  describe("saveAnalyticsStore", () => {
+    it("writes only the canonical key, not every legacy alias", () => {
+      // Regression: the payload was mirrored into all four keys, so every
+      // tracked second cost four full JSON.stringify + storage writes.
+      saveAnalyticsStore(createDefaultAnalyticsStore());
+      const written = ANALYTICS_STORAGE_KEYS.filter((key) =>
+        localStorage.getItem(key) !== null,
+      );
+      expect(written).toEqual([ANALYTICS_STORAGE_KEYS[0]]);
+    });
   });
 
   describe("formatFocusDuration", () => {
@@ -136,8 +277,7 @@ describe("analytics module", () => {
     });
   });
 
-  describe("calculateStreak", () => {
-    it("returns 0 if no history", () => {
+  describe("calculateStreak", () => {    it("returns 0 if no history", () => {
       const store = createDefaultAnalyticsStore();
       expect(calculateStreak(store, "2026-08-07")).toBe(0);
     });
