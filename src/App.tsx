@@ -1,46 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
-import { FocusPlayer } from "./components";
+import { useCallback, useState } from "react";
+import { FocusPlayer } from "./components/player/FocusPlayer";
 import { useAudioLibrary } from "./hooks/useAudioLibrary";
-import { ensureWindowsAutostart } from "./lib/autostart";
-import {
-  restoreWindowPin,
-  setWindowPinned as setNativeWindowPinned,
-} from "./lib/window";
-import "./styles.css";
 
 function App() {
   const player = useAudioLibrary();
-  const [windowPinned, setWindowPinnedState] = useState(true);
-
-  useEffect(() => {
-    void ensureWindowsAutostart().catch(() => {
-      // Autostart is optional; a policy-restricted Windows profile must not
-      // prevent the player from opening.
-    });
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    void restoreWindowPin().then((pinned) => {
-      if (active) setWindowPinnedState(pinned);
-    });
-
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const handleSetWindowPinned = useCallback(
-    async (pinned: boolean) => {
-      try {
-        await setNativeWindowPinned(pinned);
-        setWindowPinnedState(pinned);
-      } catch (error) {
-        player.setError(error instanceof Error ? error.message : String(error));
-      }
-    },
-    [player.setError],
-  );
+  // The app always starts as a small window in the corner.
+  const [windowPinned, setWindowPinned] = useState(true);
 
   // PERF: stable identities so memoized children of FocusPlayer can actually
   // skip re-renders while progress/timer ticks stream through the app.
@@ -124,10 +89,6 @@ function App() {
       void player.removeTrack(track),
     [player.removeTrack],
   );
-  const handleSetFavoritesOnly = useCallback(
-    (enabled: boolean) => player.setFavoritesOnly(enabled),
-    [player.setFavoritesOnly],
-  );
   const handleTogglePlay = useCallback(
     () => void player.togglePlay(),
     [player.togglePlay],
@@ -195,7 +156,7 @@ function App() {
 
   if (!player.ready) {
     return (
-      <div className="boot" role="status" aria-label="Loading FocusFlow">
+      <div className="boot" role="status" aria-label="Uruchamiam FocusFlow">
         <div className="boot-orb" aria-hidden="true" />
       </div>
     );
@@ -218,15 +179,13 @@ function App() {
       duckingMultiplier={player.duckingMultiplier}
       progress={player.progress}
       duration={player.duration}
-      timerLabel={player.timerLabel}
-      currentPhase={player.currentPhase}
+      elapsed={player.elapsed}
       mode={player.mode}
       timerSettings={player.timerSettings}
       timerSettingsOpen={player.timerSettingsOpen}
       hubOpen={player.hubOpen}
       busy={player.busy}
       error={player.error}
-      browserMode={player.browserMode}
       windowPinned={windowPinned}
       onOpenHub={player.openHub}
       onCloseHub={handleCloseHub}
@@ -248,7 +207,6 @@ function App() {
       onOpenFolder={handleOpenFolder}
       onSelectTrack={handleSelectTrack}
       onRemoveTrack={handleRemoveTrack}
-      onSetFavoritesOnly={handleSetFavoritesOnly}
       onTogglePlay={handleTogglePlay}
       onNext={handleNext}
       onPrevious={handlePrevious}
@@ -262,9 +220,12 @@ function App() {
       onPlayQueue={handlePlayQueue}
       onOpenTimerSettings={handleOpenTimerSettings}
       onCloseTimerSettings={handleCloseTimerSettings}
-      onTimerSettingsChange={handleTimerSettingsChange}
+      onChangeTimerSettings={handleTimerSettingsChange}
+      onRestartPhase={player.restartPhase}
+      onSkipPhase={player.skipPhase}
       onClearError={handleClearError}
-      onSetWindowPinned={handleSetWindowPinned}
+      onSetWindowPinned={setWindowPinned}
+      onWindowError={player.setError}
       onReorderTracks={handleReorderTracks}
       onMoveTrackToProfile={handleMoveTrackToProfile}
     />

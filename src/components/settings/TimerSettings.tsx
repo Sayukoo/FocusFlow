@@ -1,15 +1,4 @@
-import {
-  AnimatePresence,
-  motion,
-  useReducedMotion,
-} from "framer-motion";
-import {
-  useEffect,
-  memo,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   type TimerKind,
   type TimerSettings as TimerSettingsState,
@@ -25,39 +14,24 @@ import {
   normalizeTimerSettings,
 } from "../../lib/timer";
 import type { MiniGoal } from "../../types";
-import { Icon } from "../ui/Icon";
-import { KaTeXTooltip } from "../ui/KaTeXTooltip";
+import { Sheet } from "../ui/Sheet";
 import { TimerTypeTabs } from "./timer/TimerTypeTabs";
 import { TimerDurationControls } from "./timer/TimerDurationControls";
 import { TimerGoalSection } from "./timer/TimerGoalSection";
-import { GeminiApiKeySection } from "./GeminiApiKeySection";
 
 interface TimerSettingsProps {
   open: boolean;
   settings: TimerSettingsState;
-  /** Hide the type tabs and duration grid — used when a preset (e.g. the
-   * 25/5 quick-start button) already decided those and only the goal is
-   * left to fill in. */
-  compact?: boolean;
   initialFocus?: "goal" | "subtask";
   onClose: () => void;
   onChange: (settings: TimerSettingsState) => void;
 }
 
 const TIMER_PRESETS = [25, 45, 90] as const;
-const FOCUSABLE_SELECTOR = [
-  "button:not([disabled])",
-  "input:not([disabled])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  "a[href]",
-  '[tabindex]:not([tabindex="-1"])',
-].join(",");
 
 export const TimerSettings = memo(function TimerSettings({
   open,
   settings: activeSettings,
-  compact = false,
   initialFocus,
   onClose,
   onChange,
@@ -73,13 +47,10 @@ export const TimerSettings = memo(function TimerSettings({
   const [miniGoalsError, setMiniGoalsError] = useState("");
   const [clarificationQuestion, setClarificationQuestion] = useState("");
   const [clarificationAnswer, setClarificationAnswer] = useState("");
-  const shouldReduceMotion = useReducedMotion() ?? false;
-  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [needsKey, setNeedsKey] = useState(false);
   const goalInputRef = useRef<HTMLTextAreaElement | null>(null);
   const miniGoalsRequestRef = useRef<AbortController | null>(null);
   const miniGoalsRequestIdRef = useRef(0);
-  const dialogRef = useRef<HTMLElement | null>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -116,6 +87,7 @@ export const TimerSettings = memo(function TimerSettings({
     setGoalError("");
     setMiniGoals(activeSettings.miniGoals.map((miniGoal) => ({ ...miniGoal })));
     setMiniGoalsError("");
+    setNeedsKey(false);
     setClarificationQuestion("");
     setClarificationAnswer("");
   }, [open, activeSettings, initialFocus]);
@@ -127,84 +99,10 @@ export const TimerSettings = memo(function TimerSettings({
     [],
   );
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, open]);
-
-  useEffect(() => {
-    if (!open) return;
-
-    const activeElement = document.activeElement;
-    previousFocusRef.current =
-      activeElement instanceof HTMLElement ? activeElement : null;
-    const focusTimer = window.setTimeout(() => {
-      if (initialFocus === "goal") {
-        goalInputRef.current?.focus({ preventScroll: true });
-      } else if (initialFocus === "subtask") {
-        const subtaskInput = dialogRef.current?.querySelector<HTMLInputElement>(
-          ".mini-goal-add-input",
-        );
-        if (subtaskInput) {
-          subtaskInput.focus({ preventScroll: true });
-        } else {
-          goalInputRef.current?.focus({ preventScroll: true });
-        }
-      } else {
-        closeButtonRef.current?.focus({ preventScroll: true });
-      }
-    }, 50);
-
-    return () => window.clearTimeout(focusTimer);
-  }, [open, initialFocus]);
-
-  const restoreFocus = () => {
-    const previousFocus = previousFocusRef.current;
-    previousFocusRef.current = null;
-    if (!previousFocus?.isConnected) return;
-    previousFocus.focus({ preventScroll: true });
-  };
-
-  const handleModalKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      handleClose();
-      return;
-    }
-    if (event.key !== "Tab" || !dialogRef.current) return;
-
-    const focusableElements = Array.from(
-      dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-    );
-    if (focusableElements.length === 0) {
-      event.preventDefault();
-      return;
-    }
-
-    const activeIndex = focusableElements.indexOf(
-      document.activeElement as HTMLElement,
-    );
-    const first = focusableElements[0];
-    const last = focusableElements[focusableElements.length - 1];
-
-    if (activeIndex === -1 || (event.shiftKey && activeIndex === 0)) {
-      event.preventDefault();
-      (event.shiftKey ? last : first).focus();
-    } else if (!event.shiftKey && activeIndex === focusableElements.length - 1) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
-
   const requireGoal = (): string | null => {
     const goal = normalizeGoal(goalDraft);
     if (!goal) {
-      setGoalError("Enter a goal before choosing a finite timer.");
+      setGoalError("Najpierw wpisz cel tej sesji.");
       window.setTimeout(() => goalInputRef.current?.focus(), 0);
       return null;
     }
@@ -231,6 +129,10 @@ export const TimerSettings = memo(function TimerSettings({
   const requestMiniGoals = async (answer = "") => {
     const goal = requireGoal();
     if (!goal) return;
+    if (!hasGeminiConfiguration()) {
+      setNeedsKey(true);
+      return;
+    }
 
     cancelMiniGoals();
     const requestId = miniGoalsRequestIdRef.current;
@@ -271,9 +173,7 @@ export const TimerSettings = memo(function TimerSettings({
           return;
         }
         setMiniGoalsError(
-          hasGeminiConfiguration()
-            ? "No mini-goals returned."
-            : "Gemini setup required.",
+          "Gemini nie zaproponował podzadań. Spróbuj opisać cel dokładniej.",
         );
         return;
       }
@@ -297,7 +197,7 @@ export const TimerSettings = memo(function TimerSettings({
       ) {
         return;
       }
-      setMiniGoalsError("Gemini request failed.");
+      setMiniGoalsError("Nie udało się połączyć z Gemini. Spróbuj ponownie.");
     } finally {
       if (requestId === miniGoalsRequestIdRef.current) {
         setMiniGoalsLoading(false);
@@ -451,178 +351,97 @@ export const TimerSettings = memo(function TimerSettings({
     });
   };
 
-  const backdropTransition = shouldReduceMotion
-    ? { duration: 0 }
-    : { duration: 0.24, ease: "easeOut" as const };
-  const panelTransition = shouldReduceMotion
-    ? { duration: 0 }
-    : {
-        type: "spring" as const,
-        stiffness: 380,
-        damping: 32,
-        mass: 0.72,
-      };
+  const title =
+    settings.kind === "infinite"
+      ? "Infinite"
+      : settings.kind === "intervals"
+        ? "Intervals"
+        : "Timer";
 
   return (
-    <AnimatePresence initial={false} onExitComplete={restoreFocus}>
-      {open ? (
-        <motion.div
-          key="timer-settings"
-          className="timer-settings-overlay"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={backdropTransition}
+    <Sheet
+      open={open}
+      onClose={handleClose}
+      variant="dialog"
+      id="timer-settings-dialog"
+      className="timer-settings"
+      label="Ustaw sesję"
+      title="Ustaw sesję"
+      closeLabel="Close timer settings"
+      getInitialFocus={() =>
+        initialFocus === "subtask"
+          ? (document.querySelector<HTMLInputElement>(
+              "#timer-settings-dialog .mini-goal-add-input",
+            ) ?? goalInputRef.current)
+          : initialFocus === "goal"
+            ? goalInputRef.current
+            : null
+      }
+    >
+      <div className="sheet-body">
+        <TimerGoalSection
+          settings={settings}
+          goalDraft={goalDraft}
+          goalError={goalError}
+          miniGoals={miniGoals}
+          miniGoalsLoading={miniGoalsLoading}
+          miniGoalsError={miniGoalsError}
+          needsKey={needsKey}
+          clarificationQuestion={clarificationQuestion}
+          clarificationAnswer={clarificationAnswer}
+          goalInputRef={goalInputRef}
+          onGoalChange={(nextGoal) => {
+            setMiniGoalsError("");
+            setClarificationQuestion("");
+            setClarificationAnswer("");
+            setGoalDraft(nextGoal);
+            setDraftSettings((current) => ({
+              ...current,
+              goal: normalizeGoal(nextGoal),
+            }));
+            if (nextGoal.trim()) setGoalError("");
+          }}
+          onGoalCommit={commitGoalDraft}
+          onRequestMiniGoals={requestMiniGoals}
+          onClarificationAnswerChange={setClarificationAnswer}
+          onMiniGoalsChange={handleDraftMiniGoalsChange}
+          onKeySaved={() => setNeedsKey(false)}
+        />
+
+        <TimerTypeTabs kind={settings.kind} onChooseKind={chooseKind} />
+        <h2 className="sr-only">{title}</h2>
+
+        <TimerDurationControls
+          settings={settings}
+          customAmount={customAmount}
+          customUnit={customUnit}
+          onCustomAmountChange={setCustomAmount}
+          onCustomUnitChange={setCustomUnit}
+          onChoosePreset={choosePreset}
+          onChooseIntervalPreset={chooseIntervalPreset}
+          onApplyCustom={applyCustom}
+        />
+      </div>
+
+      <footer className="sheet-footer">
+        <button
+          type="button"
+          className="btn"
+          aria-label="Cancel timer settings"
+          onClick={handleClose}
         >
-          <motion.button
-            type="button"
-            className="timer-settings-backdrop"
-            aria-label="Close timer settings"
-            tabIndex={-1}
-            onClick={handleClose}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={backdropTransition}
-          />
-          <motion.section
-            ref={dialogRef}
-            id="timer-settings-dialog"
-            className="timer-settings-card"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="timer-settings-title"
-            aria-describedby="timer-settings-description"
-            tabIndex={-1}
-            onKeyDown={handleModalKeyDown}
-            initial={
-              shouldReduceMotion
-                ? { opacity: 1 }
-                : { opacity: 0, y: 18, scale: 0.96 }
-            }
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={
-              shouldReduceMotion
-                ? { opacity: 0 }
-                : { opacity: 0, y: 10, scale: 0.98 }
-            }
-            transition={panelTransition}
-            layout={!shouldReduceMotion}
-          >
-            <div className="timer-settings-atmosphere" aria-hidden="true" />
-            <div className="timer-settings-close-wrap">
-              <KaTeXTooltip formula="\text{Close timer settings}">
-                <button
-                  ref={closeButtonRef}
-                  type="button"
-                  className="icon-btn ghost timer-settings-close"
-                  aria-label="Close timer settings"
-                  onClick={handleClose}
-                >
-                  <Icon name="close" />
-                </button>
-              </KaTeXTooltip>
-            </div>
-            <header className="timer-settings-header">
-              <span id="timer-settings-title" className="timer-settings-title">
-                Timer Settings
-              </span>
-            </header>
-
-            <motion.div
-              className="timer-settings-body"
-              layout={!shouldReduceMotion}
-            >
-              <TimerGoalSection
-                settings={settings}
-                goalDraft={goalDraft}
-                goalError={goalError}
-                miniGoals={miniGoals}
-                miniGoalsLoading={miniGoalsLoading}
-                miniGoalsError={miniGoalsError}
-                clarificationQuestion={clarificationQuestion}
-                clarificationAnswer={clarificationAnswer}
-                shouldReduceMotion={shouldReduceMotion}
-                goalInputRef={goalInputRef}
-                onGoalChange={(nextGoal) => {
-                  setMiniGoalsError("");
-                  setClarificationQuestion("");
-                  setClarificationAnswer("");
-                  setGoalDraft(nextGoal);
-                  setDraftSettings((current) => ({
-                    ...current,
-                    goal: normalizeGoal(nextGoal),
-                  }));
-                  if (nextGoal.trim()) setGoalError("");
-                }}
-                onGoalCommit={commitGoalDraft}
-                onRequestMiniGoals={requestMiniGoals}
-                onClarificationAnswerChange={setClarificationAnswer}
-                onMiniGoalsChange={handleDraftMiniGoalsChange}
-              />
-
-              {!compact ? (
-                <>
-                  <TimerTypeTabs
-                    kind={settings.kind}
-                    shouldReduceMotion={shouldReduceMotion}
-                    onChooseKind={chooseKind}
-                  />
-
-                  <h2 className="sr-only">
-                    {settings.kind === "infinite"
-                      ? "Infinite"
-                      : settings.kind === "intervals"
-                        ? "Intervals"
-                        : "Timer"}
-                  </h2>
-                  <p id="timer-settings-description" className="sr-only">
-                    {settings.kind === "infinite"
-                      ? "No end time"
-                      : settings.kind === "intervals"
-                        ? "Work and break cycle"
-                        : "Session duration"}
-                  </p>
-
-                  <TimerDurationControls
-                    settings={settings}
-                    customAmount={customAmount}
-                    customUnit={customUnit}
-                    shouldReduceMotion={shouldReduceMotion}
-                    onCustomAmountChange={setCustomAmount}
-                    onCustomUnitChange={setCustomUnit}
-                    onChoosePreset={choosePreset}
-                    onChooseIntervalPreset={chooseIntervalPreset}
-                    onApplyCustom={applyCustom}
-                  />
-                </>
-              ) : null}
-
-              <GeminiApiKeySection />
-
-              <div className="timer-settings-actions">
-                <button
-                  type="button"
-                  className="timer-settings-cancel"
-                  aria-label="Cancel timer settings"
-                  onClick={handleClose}
-                >
-                  Anuluj
-                </button>
-                <button
-                  type="button"
-                  className="timer-settings-apply"
-                  aria-label="Apply timer settings"
-                  onClick={handleApply}
-                >
-                  Zastosuj
-                </button>
-              </div>
-            </motion.div>
-          </motion.section>
-        </motion.div>
-      ) : null}
-    </AnimatePresence>
+          Anuluj
+        </button>
+        <button
+          type="button"
+          className="btn btn--primary"
+          aria-label="Apply timer settings"
+          onClick={handleApply}
+        >
+          Zastosuj
+        </button>
+      </footer>
+    </Sheet>
   );
 }, (previous, next) => {
   if (previous.open !== next.open) return false;
@@ -630,7 +449,6 @@ export const TimerSettings = memo(function TimerSettings({
   if (previous.initialFocus !== next.initialFocus) return false;
   return (
     previous.settings === next.settings &&
-    previous.compact === next.compact &&
     previous.onClose === next.onClose &&
     previous.onChange === next.onChange
   );

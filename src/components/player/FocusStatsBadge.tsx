@@ -1,74 +1,51 @@
-import { memo, useMemo } from "react";
-import {
-  formatFocusDuration,
-  loadDailyGoalMinutes,
-} from "../../lib/analytics";
-import { Icon } from "../ui/Icon";
+import { memo } from "react";
+import { formatFocusDuration } from "../../lib/analytics";
+import { pluralPl } from "../../lib/format";
 
 interface FocusStatsBadgeProps {
   streakDays: number;
   todaySeconds: number;
+  dailyGoalMinutes: number;
+  onOpen: () => void;
 }
 
-/**
- * One-line motivation corner: "🔥 12d · 3h 20m" with a hairline daily-goal
- * progress bar underneath. Deliberately NOT a dashboard — a single quiet
- * glanceable line that lives in the top-left corner.
- */
+const RADIUS = 7;
+const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
+
+/** One quiet line: a ring filling towards the daily goal and today's time. */
 export const FocusStatsBadge = memo(function FocusStatsBadge({
   streakDays,
   todaySeconds,
+  dailyGoalMinutes,
+  onOpen,
 }: FocusStatsBadgeProps) {
-  const dailyGoalSeconds = useMemo(() => loadDailyGoalMinutes() * 60, []);
-
-  const goalPercent = Math.min(
-    100,
-    Math.round((todaySeconds / Math.max(1, dailyGoalSeconds)) * 100),
-  );
-  const goalDone = dailyGoalSeconds > 0 && todaySeconds >= dailyGoalSeconds;
-
-  const title = `Seria: ${streakDays} dni z rzędu · Dzisiaj: ${formatFocusDuration(
-    todaySeconds,
-  )} z celu ${formatFocusDuration(dailyGoalSeconds)} (${goalPercent}%)`;
+  const goalSeconds = Math.max(1, dailyGoalMinutes * 60);
+  const progress = Math.min(1, todaySeconds / goalSeconds);
+  const percent = Math.round(progress * 100);
+  const today = formatFocusDuration(todaySeconds);
+  const streak = `${streakDays} ${pluralPl(streakDays, "dzień", "dni", "dni")}`;
 
   return (
-    <div
-      className="focus-stats-badge"
-      title={title}
-      aria-label={`Seria ${streakDays} dni, dzisiaj ${formatFocusDuration(
-        todaySeconds,
-      )}, dzienny cel ${goalPercent}%`}
+    <button
+      type="button"
+      className={progress >= 1 ? "stats-badge is-done" : "stats-badge"}
+      aria-label={`Statystyki. Dzisiaj ${today}, ${percent}% dziennego celu, seria: ${streak}`}
+      data-tip={`${percent}% celu na dziś · seria: ${streak}`}
+      data-tip-key="S"
+      onClick={onOpen}
     >
-      <div className="focus-stats-badge-line">
-        <span
-          className={`focus-stats-flame ${streakDays > 0 ? "is-active" : ""}`}
-          aria-hidden="true"
-        >
-          <Icon name="flame" size={13} />
-        </span>
-        <span className="focus-stats-streak">{streakDays}d</span>
-        <span className="focus-stats-sep" aria-hidden="true">
-          ·
-        </span>
-        <span className="focus-stats-today">
-          {formatFocusDuration(todaySeconds)}
-          {goalDone ? " 🏆" : ""}
-        </span>
-      </div>
-      <div
-        className="focus-stats-goal-track"
-        role="progressbar"
-        aria-valuenow={goalPercent}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuetext={`${goalPercent}% dziennego celu`}
-        aria-label="Dzienny cel skupienia"
-      >
-        <div
-          className={`focus-stats-goal-fill ${goalDone ? "is-completed" : ""}`}
-          style={{ width: `${goalPercent}%` }}
+      <svg className="goal-ring" viewBox="0 0 18 18" aria-hidden="true">
+        <circle cx="9" cy="9" r={RADIUS} />
+        <circle
+          className="goal-ring-fill"
+          cx="9"
+          cy="9"
+          r={RADIUS}
+          strokeDasharray={CIRCUMFERENCE}
+          strokeDashoffset={CIRCUMFERENCE * (1 - progress)}
         />
-      </div>
-    </div>
+      </svg>
+      <span>{today}</span>
+    </button>
   );
 });

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { TimerSettings } from "../types";
+import { DEFAULT_TIMER_SETTINGS, type TimerSettings } from "../types";
 import {
   createMiniGoals,
   createTimerClock,
   elapsedSecondsFromMs,
+  formatSessionLabel,
   getIntervalPhase,
+  getSessionProgress,
   intervalDurationsMs,
   isFocusAnalyticsEligible,
   normalizeMiniGoalText,
@@ -12,6 +14,8 @@ import {
   pauseTimerClock,
   readTimerElapsedMs,
   resetMiniGoalProgress,
+  restartTargetMs,
+  skipTargetMs,
   startTimerClock,
   timerLimitMs,
 } from "./timer";
@@ -350,5 +354,52 @@ describe("timer clock", () => {
         }),
       ).toBe(false);
     });
+  });
+});
+
+describe("session display and navigation", () => {
+  const intervals: TimerSettings = {
+    ...DEFAULT_TIMER_SETTINGS,
+    kind: "intervals",
+    workDurationMinutes: 25,
+    breakDurationMinutes: 5,
+  };
+  const timer: TimerSettings = {
+    ...DEFAULT_TIMER_SETTINGS,
+    kind: "timer",
+    durationMinutes: 90,
+  };
+  const infinite: TimerSettings = { ...DEFAULT_TIMER_SETTINGS, kind: "infinite" };
+  const minutes = (value: number) => value * 60_000;
+
+  it("counts finite sessions down and open ones up", () => {
+    expect(formatSessionLabel(0, intervals)).toBe("25:00");
+    expect(formatSessionLabel(1, intervals)).toBe("24:59");
+    expect(formatSessionLabel(25 * 60, intervals)).toBe("05:00");
+    expect(formatSessionLabel(0, timer)).toBe("90:00");
+    expect(formatSessionLabel(90 * 60 + 5, timer)).toBe("00:00");
+    expect(formatSessionLabel(65, infinite)).toBe("01:05");
+  });
+
+  it("reports progress within the current stretch", () => {
+    expect(getSessionProgress(0, intervals)).toBe(0);
+    expect(getSessionProgress(12.5 * 60, intervals)).toBeCloseTo(0.5);
+    expect(getSessionProgress(27.5 * 60, intervals)).toBeCloseTo(0.5);
+    expect(getSessionProgress(45 * 60, timer)).toBeCloseTo(0.5);
+    expect(getSessionProgress(200 * 60, timer)).toBe(1);
+  });
+
+  it("restarts the phase, or the previous one right after it began", () => {
+    expect(restartTargetMs(minutes(10), intervals)).toBe(0);
+    expect(restartTargetMs(minutes(27), intervals)).toBe(minutes(25));
+    expect(restartTargetMs(minutes(25) + 1_000, intervals)).toBe(0);
+    expect(restartTargetMs(minutes(30) + 1_000, intervals)).toBe(minutes(25));
+    expect(restartTargetMs(minutes(45), timer)).toBe(0);
+  });
+
+  it("skips to the next phase only in interval mode", () => {
+    expect(skipTargetMs(minutes(10), intervals)).toBe(minutes(25));
+    expect(skipTargetMs(minutes(26), intervals)).toBe(minutes(30));
+    expect(skipTargetMs(minutes(10), timer)).toBeNull();
   });
 });

@@ -1,21 +1,24 @@
-import { enable } from "@tauri-apps/plugin-autostart";
+import { disable, enable } from "@tauri-apps/plugin-autostart";
 import { isTauriRuntime } from "./audio";
 
-export async function ensureWindowsAutostart(): Promise<void> {
-  if (
-    !import.meta.env.PROD ||
-    !isTauriRuntime() ||
-    typeof navigator === "undefined" ||
-    !/Windows/i.test(navigator.userAgent)
-  ) {
-    return;
-  }
+/** Only the finished app on Windows starts with the system. */
+export function canAutostart(): boolean {
+  return (
+    import.meta.env.PROD &&
+    isTauriRuntime() &&
+    /Windows/i.test(navigator.userAgent)
+  );
+}
 
-  // Re-register on every production launch so moving/updating the portable
-  // executable also refreshes the Windows startup path.
+/**
+ * Registers FocusFlow to start with Windows, or takes it off the list. Runs on
+ * every launch too, because the portable file may have been moved meanwhile.
+ */
+export async function setAutostart(wanted: boolean): Promise<void> {
+  if (!canAutostart()) return;
   try {
-    await enable();
+    await (wanted ? enable() : disable());
   } catch {
-    // Autostart is optional (missing plugin / policy); never break startup.
+    // Nothing to take off, or a policy forbids it; the player works anyway.
   }
 }

@@ -1,14 +1,23 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { resolvePlaylistTracks } from "../../lib/audio";
+import { pluralPl, tracksLabel } from "../../lib/format";
 import { getTrackCategory, type TrackCategory } from "../../lib/gemini";
+import { matchesQuery } from "../../lib/search";
 import type { PlaybackQueue, Track } from "../../types";
 import { Icon } from "../ui/Icon";
-import { KaTeXTooltip } from "../ui/KaTeXTooltip";
+import { Thumbnail } from "../ui/Thumbnail";
 import { LibraryDropzone } from "./LibraryDropzone";
-import { TrackCard } from "./TrackCard";
-import { GeminiApiKeySection } from "../settings/GeminiApiKeySection";
+import { formatCategory, TrackCard } from "./TrackCard";
 
-export interface PlaylistGroup {
+interface PlaylistGroup {
   id: string;
   title: string;
   author?: string;
@@ -17,9 +26,7 @@ export interface PlaylistGroup {
 }
 
 /**
- * Embeddable body of the music library. The unified hub panel
- * (`src/components/hub/HubPanel.tsx`) owns the drawer chrome — overlay,
- * backdrop, header actions and the Muzyka/Profil tabs.
+ * Body of the library drawer; `HubPanel` provides the header and profiles.
  */
 interface MusicLibraryProps {
   tracks: Track[];
@@ -51,6 +58,15 @@ type LibraryTab =
   | "about";
 type GenreFilter = TrackCategory | "all" | "uncategorized";
 
+const TABS: Array<[LibraryTab, string]> = [
+  ["featured", "Wszystkie"],
+  ["playlists", "Playlisty"],
+  ["genres", "Gatunki"],
+  ["favorites", "Ulubione"],
+  ["recent", "Ostatnie"],
+  ["about", "O mnie"],
+];
+
 export const MusicLibrary = memo(function MusicLibrary({
   tracks,
   activeProfileName,
@@ -74,9 +90,8 @@ export const MusicLibrary = memo(function MusicLibrary({
   const [activeTab, setActiveTab] = useState<LibraryTab>(
     favoritesOnly ? "favorites" : "featured",
   );
-  const [expandedTrackId, setExpandedTrackId] = useState<string | null>(
-    currentTrackId,
-  );
+  const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query.trim());
   const [expandedPlaylistId, setExpandedPlaylistId] = useState<string | null>(
     null,
   );
@@ -95,12 +110,8 @@ export const MusicLibrary = memo(function MusicLibrary({
   const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
   const [dropPlacement, setDropPlacement] = useState<"before" | "after" | null>(null);
 
-  const handleDragStart = useCallback(
-    (_event: React.DragEvent<HTMLElement>, _trackId: string, index: number) => {
-      setDraggedTrackIndex(index);
-    },
-    [],
-  );
+  // Order can only change where the list shows the real, complete order.
+  const canReorder = activeTab === "featured" && deferredQuery === "";
 
   const handleDragEnd = useCallback(() => {
     setDraggedTrackIndex(null);
@@ -110,7 +121,7 @@ export const MusicLibrary = memo(function MusicLibrary({
 
   const handleDragOver = useCallback(
     (event: React.DragEvent<HTMLElement>, index: number) => {
-      if (draggedTrackIndex === null || activeTab !== "featured") return;
+      if (draggedTrackIndex === null || !canReorder) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
 
@@ -129,7 +140,7 @@ export const MusicLibrary = memo(function MusicLibrary({
         setDropPlacement(placement);
       }
     },
-    [activeTab, draggedTrackIndex, dropPlacement, dropTargetIndex],
+    [canReorder, draggedTrackIndex, dropPlacement, dropTargetIndex],
   );
 
   const handleDragLeave = useCallback((event: React.DragEvent<HTMLElement>) => {
@@ -145,7 +156,7 @@ export const MusicLibrary = memo(function MusicLibrary({
       if (
         draggedTrackIndex !== null &&
         onReorderTracks &&
-        activeTab === "featured" &&
+        canReorder &&
         draggedTrackIndex !== index
       ) {
         const rect = event.currentTarget.getBoundingClientRect();
@@ -162,7 +173,7 @@ export const MusicLibrary = memo(function MusicLibrary({
       setDropTargetIndex(null);
       setDropPlacement(null);
     },
-    [activeTab, draggedTrackIndex, onReorderTracks],
+    [canReorder, draggedTrackIndex, onReorderTracks],
   );
 
   useEffect(() => {
@@ -196,6 +207,7 @@ export const MusicLibrary = memo(function MusicLibrary({
     setActiveTab("featured");
     setGenreFilter("all");
     setExpandedPlaylistId(null);
+    setQuery("");
   }, [activeProfileName]);
 
   const playlistGroups = useMemo((): PlaylistGroup[] => {
@@ -242,10 +254,6 @@ export const MusicLibrary = memo(function MusicLibrary({
     return Array.from(groupsMap.values());
   }, [tracks]);
 
-  useEffect(() => {
-    setExpandedTrackId(currentTrackId);
-  }, [currentTrackId]);
-
   const categoryByTrack = useMemo(() => {
     return new Map(
       tracks.map((track) => [
@@ -289,10 +297,12 @@ export const MusicLibrary = memo(function MusicLibrary({
   }, [activeTab, genreFilter, genreOptions, hasUncategorizedTracks]);
 
   const visibleTracks = useMemo(() => {
-    const baseTracks =
-      activeTab === "favorites"
-        ? tracks.filter((track) => favoriteSet.has(track.id))
-        : tracks;
+    const baseTracks = tracks.filter(
+      (track) =>
+        (activeTab !== "favorites" || favoriteSet.has(track.id)) &&
+        (deferredQuery === "" ||
+          matchesQuery(`${track.title} ${track.author ?? ""}`, deferredQuery)),
+    );
     if (activeTab === "genres") {
       return baseTracks
         .filter((track) => {
@@ -308,7 +318,7 @@ export const MusicLibrary = memo(function MusicLibrary({
         });
     }
     return activeTab === "recent" ? [...baseTracks].reverse() : baseTracks;
-  }, [activeTab, categoryByTrack, favoriteSet, genreFilter, tracks]);
+  }, [activeTab, categoryByTrack, deferredQuery, favoriteSet, genreFilter, tracks]);
 
   const selectedQueue: PlaybackQueue =
     activeTab === "favorites"
@@ -349,447 +359,304 @@ export const MusicLibrary = memo(function MusicLibrary({
     setGenreFilter(category);
   }, []);
 
-  const toggleExpanded = useCallback((id: string) => {
-    setExpandedTrackId(id);
-  }, []);
+  const currentVideoId = tracks.find((track) => track.id === currentTrackId)
+    ?.videoId;
+  const isCurrentTrack = (track: Track) =>
+    track.id === currentTrackId ||
+    Boolean(track.videoId && track.videoId === currentVideoId);
 
   return (
-    <>
+    <div className="library">
       <LibraryDropzone
-          busy={busy}
-          onImport={onImport}
-          onAddLink={onAddLink}
-          onDropFiles={onDropFiles}
-        />
+        busy={busy}
+        onImport={onImport}
+        onAddLink={onAddLink}
+        onDropFiles={onDropFiles}
+      />
 
-        <div className="library-tabs" role="tablist" aria-label="Music library views">
-          {(
-            [
-              ["featured", "Wyróżniony"],
-              ["playlists", "Playlisty"],
-              ["genres", "Gatunki"],
-              ["favorites", "Ulubione"],
-              ["recent", "Ostatni"],
-              ["about", "Informacja o mnie"],
-            ] as const
-          ).map(([tab, label]) => (
+      <div className="tabs" role="tablist" aria-label="Music library views">
+        {TABS.map(([tab, label]) => (
+          <button
+            type="button"
+            role="tab"
+            key={tab}
+            aria-selected={activeTab === tab}
+            aria-label={tab === "about" ? "Informacja o mnie" : undefined}
+            className={activeTab === tab ? "is-active" : undefined}
+            onClick={(event) => {
+              selectTab(tab);
+              // The row scrolls sideways in the mini window.
+              event.currentTarget.scrollIntoView?.({
+                block: "nearest",
+                inline: "center",
+              });
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === "playlists" ? (
+        renderPlaylists()
+      ) : activeTab === "about" ? (
+        <div className="about-me">
+          <p className="panel-note">
+            AI bierze to pod uwagę, gdy rozbija cel na podzadania. Zostaje na tym
+            urządzeniu, a do Gemini trafia tylko razem z takim zapytaniem.
+          </p>
+          <textarea
+            className="field"
+            rows={8}
+            maxLength={4000}
+            placeholder="Na przykład: jestem programistą, po południu mam mniej energii, wolę małe kroki."
+            value={draftAboutMe}
+            aria-label="Informacje o mnie"
+            onChange={(event) => setDraftAboutMe(event.target.value)}
+          />
+          <div className="about-me-footer">
+            <span>{draftAboutMe.length} / 4000</span>
             <button
               type="button"
-              role="tab"
-              key={tab}
-              aria-selected={activeTab === tab}
-              className={activeTab === tab ? "is-active" : undefined}
-              onClick={() => selectTab(tab)}
+              className="btn btn--primary"
+              disabled={!isAboutMeChanged}
+              onClick={handleSaveAboutMe}
             >
-              {tab === "playlists" ? <Icon name="music-queue" size={13} /> : null}
-              {tab === "favorites" ? <Icon name="heart" size={13} /> : null}
-              {tab === "about" ? <Icon name="user" size={13} /> : null}
-              {label}
+              {justSaved && !isAboutMeChanged ? "Zapisano" : "Zapisz"}
             </button>
-          ))}
-        </div>
-
-        {activeTab === "playlists" ? (
-          <div className="library-playlists-section">
-            <div className="library-toolbar">
-              <h2 className="library-section-title">Playlisty</h2>
-              <div className="library-toolbar-actions">
-                <span className="library-toolbar-count">
-                  {playlistGroups.length}{" "}
-                  {playlistGroups.length === 1
-                    ? "playlista"
-                    : playlistGroups.length < 5
-                      ? "playlisty"
-                      : "playlist"}
-                </span>
-              </div>
-            </div>
-
-            {playlistGroups.length === 0 ? (
-              <div className="library-empty library-empty--manager">
-                <Icon name="music-queue" size={28} />
-                <span>Brak playlist</span>
-                <span style={{ fontSize: "0.82rem", opacity: 0.65, marginTop: "0.25rem", textAlign: "center", maxWidth: "22rem" }}>
-                  Wklej powyżej link do playlisty z YouTube lub Spotify, aby zobaczyć wszystkie jej utwory.
-                </span>
-              </div>
-            ) : (
-              <div className="library-playlists-list">
-                {playlistGroups.map((group) => {
-                  const isExpanded = expandedPlaylistId === group.id;
-                  const firstTrack = group.tracks[0];
-
-                  return (
-                    <article
-                      key={group.id}
-                      className={`library-playlist-card ${isExpanded ? "is-expanded" : ""}`}
-                    >
-                      <div className="library-playlist-card-header">
-                        <span
-                          className="library-playlist-card-art"
-                          aria-hidden="true"
-                          style={
-                            group.thumbnail
-                              ? {
-                                  backgroundImage: `linear-gradient(135deg, rgba(14, 25, 45, 0.18), rgba(17, 9, 28, 0.5)), url("${group.thumbnail.replace(/"/g, "%22")}")`,
-                                }
-                              : undefined
-                          }
-                        >
-                          <Icon name="music-queue" size={22} />
-                        </span>
-
-                        <div className="library-playlist-card-meta">
-                          <h3 className="library-playlist-card-title">{group.title}</h3>
-                          <span className="library-playlist-card-subtitle">
-                            {group.tracks.length}{" "}
-                            {group.tracks.length === 1
-                              ? "utwór"
-                              : group.tracks.length < 5
-                                ? "utwory"
-                                : "utworów"}
-                            {group.author ? ` · ${group.author}` : ""}
-                          </span>
-                        </div>
-
-                        <div className="library-playlist-card-actions">
-                          {firstTrack && (
-                            <KaTeXTooltip formula="\\text{Odtwórz playlistę}">
-                              <button
-                                type="button"
-                                className="library-queue-play"
-                                aria-label={`Odtwórz playlistę ${group.title}`}
-                                onClick={() =>
-                                  onPlayQueue(
-                                    { kind: "playlist", playlistId: group.id },
-                                    firstTrack.id,
-                                  )
-                                }
-                              >
-                                <Icon name="play" size={13} />
-                              </button>
-                            </KaTeXTooltip>
-                          )}
-                          <button
-                            type="button"
-                            className="library-playlist-toggle-btn"
-                            aria-expanded={isExpanded}
-                            onClick={() =>
-                              setExpandedPlaylistId((prev) =>
-                                prev === group.id ? null : group.id,
-                              )
-                            }
-                          >
-                            <span>{isExpanded ? "Zwiń" : "Pokaż utwory"}</span>
-                            <Icon
-                              name="chevron-down"
-                              size={14}
-                              style={{
-                                transform: isExpanded ? "rotate(180deg)" : "none",
-                                transition: "transform 180ms ease",
-                              }}
-                            />
-                          </button>
-                        </div>
-                      </div>
-
-                      {isExpanded && (
-                        <div className="library-playlist-tracks-list" role="list">
-                          {(() => {
-                            const activePlayingTrack = tracks.find(
-                              (item) => item.id === currentTrackId,
-                            );
-                            return group.tracks.map((t, idx) => {
-                            const isCurrent =
-                              t.id === currentTrackId ||
-                              Boolean(
-                                t.videoId &&
-                                  activePlayingTrack?.videoId &&
-                                  t.videoId === activePlayingTrack.videoId,
-                              );
-                            const isFav = favoriteSet.has(t.id);
-                            const tArt = t.thumbnailDataUrl ?? t.thumbnail;
-
-                            return (
-                              <div
-                                key={t.id}
-                                className={`library-playlist-track-row ${isCurrent ? "is-current" : ""}`}
-                                role="listitem"
-                              >
-                                <span className="playlist-track-index">
-                                  {isCurrent ? (
-                                    <Icon name="play" size={12} />
-                                  ) : (
-                                    idx + 1
-                                  )}
-                                </span>
-
-                                <button
-                                  type="button"
-                                  className="library-playlist-track-info-btn"
-                                  onClick={() =>
-                                    onPlayQueue(
-                                      { kind: "playlist", playlistId: group.id },
-                                      t.id,
-                                    )
-                                  }
-                                >
-                                  <span
-                                    className="playlist-track-thumb"
-                                    aria-hidden="true"
-                                    style={
-                                      tArt
-                                        ? {
-                                            backgroundImage: `url("${tArt.replace(/"/g, "%22")}")`,
-                                          }
-                                        : undefined
-                                    }
-                                  >
-                                    {!tArt && <Icon name="music" size={12} />}
-                                  </span>
-                                  <span className="playlist-track-texts">
-                                    <strong className="playlist-track-title">
-                                      {t.title}
-                                    </strong>
-                                    <span className="playlist-track-author">
-                                      {t.author ?? "Audio"}
-                                    </span>
-                                  </span>
-                                </button>
-
-                                <div className="playlist-track-row-actions">
-                                  <button
-                                    type="button"
-                                    className={`playlist-track-fav-btn ${isFav ? "is-favorite" : ""}`}
-                                    aria-label={isFav ? "Usuń z ulubionych" : "Dodaj do ulubionych"}
-                                    onClick={() => onToggleFavorite(t.id)}
-                                  >
-                                    <Icon name="heart" size={13} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="playlist-track-play-btn"
-                                    aria-label={`Odtwórz ${t.title}`}
-                                    onClick={() => onSelect(t.id)}
-                                  >
-                                    <Icon name="play" size={12} />
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          });
-                          })()}
-                        </div>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
-            )}
           </div>
-        ) : activeTab === "about" ? (
-          <div className="profile-about-me-section library-about-me-section">
-            <GeminiApiKeySection />
-            <div className="profile-about-me-header" style={{ marginTop: "1rem" }}>
-              <span className="profile-about-me-title">Informacje o mnie</span>
-              <span className="profile-about-me-subtitle">Pamięć AI</span>
-            </div>
-            <div className="profile-about-me-wrap">
-              <textarea
-                rows={6}
-                maxLength={4000}
-                placeholder="Opisz swój kontekst, rolę, preferencje lub nuanse (np. 'Jestem programistą, miewam spadek energii po południu, lubię małe kroki...')"
-                value={draftAboutMe}
-                aria-label="Informacje o mnie"
-                onChange={(event) => setDraftAboutMe(event.target.value)}
+        </div>
+      ) : (
+        <>
+          <div className="library-toolbar">
+            <label className="search">
+              <Icon name="search" size={16} />
+              <input
+                type="search"
+                value={query}
+                placeholder="Szukaj"
+                aria-label="Szukaj utworu lub wykonawcy"
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape" || !query) return;
+                  event.preventDefault();
+                  setQuery("");
+                }}
               />
-              <div className="profile-about-me-footer">
-                <span className="profile-about-me-counter">
-                  {draftAboutMe.length} / 4000
-                </span>
+            </label>
+            <span className="library-count">{tracksLabel(visibleTracks.length)}</span>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={playQueueLabel}
+              data-tip="Odtwarzaj tę listę"
+              disabled={busy || visibleTracks.length === 0}
+              onClick={() =>
+                onPlayQueue(selectedQueue, visibleTracks[0]?.id ?? null)
+              }
+            >
+              <Icon name="play" size={16} />
+            </button>
+          </div>
+
+          {activeTab === "genres" ? (
+            <div className="genre-filters" role="listbox" aria-label="Genres">
+              <GenreOption
+                label="Wszystkie"
+                ariaLabel="All genres"
+                selected={genreFilter === "all"}
+                onSelect={() => setGenreFilter("all")}
+              />
+              {genreOptions.map((category) => (
+                <GenreOption
+                  key={category}
+                  label={formatCategory(category)}
+                  ariaLabel={`Filter genre ${formatCategory(category)}`}
+                  selected={genreFilter === category}
+                  onSelect={() => setGenreFilter(category)}
+                />
+              ))}
+              {hasUncategorizedTracks ? (
+                <GenreOption
+                  label="Bez kategorii"
+                  ariaLabel="Tracks without a genre"
+                  selected={genreFilter === "uncategorized"}
+                  onSelect={() => setGenreFilter("uncategorized")}
+                />
+              ) : null}
+            </div>
+          ) : null}
+
+          {visibleTracks.length === 0 ? (
+            <p className="empty-note">
+              {deferredQuery
+                ? `Nic nie pasuje do „${deferredQuery}”.`
+                : activeTab === "favorites"
+                  ? "Polub utwór sercem, a znajdziesz go tutaj."
+                  : "Ten profil nie ma jeszcze muzyki. Wklej link albo upuść pliki powyżej."}
+            </p>
+          ) : (
+            <div className="track-list">
+              {visibleTracks.map((track, index) => (
+                <TrackCard
+                  key={track.id}
+                  track={track}
+                  index={index}
+                  isDragging={draggedTrackIndex === index}
+                  dropPosition={dropTargetIndex === index ? dropPlacement : null}
+                  onDragStart={setDraggedTrackIndex}
+                  onDragEnd={handleDragEnd}
+                  onDragOver={handleDragOver}
+                  onDragLeave={handleDragLeave}
+                  onDrop={handleDrop}
+                  onMoveToProfile={onMoveTrackToProfile}
+                  active={track.id === currentTrackId}
+                  favorite={favoriteSet.has(track.id)}
+                  category={categoryByTrack.get(track.id) ?? null}
+                  activeProfileName={activeProfileName}
+                  busy={busy}
+                  onSelect={onSelect}
+                  onSelectGenre={selectGenre}
+                  onToggleFavorite={onToggleFavorite}
+                  onRemove={onRemove}
+                  onViewPlaylist={handleViewPlaylist}
+                />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+
+  function renderPlaylists() {
+    if (playlistGroups.length === 0) {
+      return (
+        <p className="empty-note">
+          Wklej powyżej link do playlisty z YouTube lub Spotify, aby zobaczyć tu
+          jej utwory.
+        </p>
+      );
+    }
+    return (
+      <div className="playlist-groups">
+        <span className="library-count">
+          {playlistGroups.length}{" "}
+          {pluralPl(playlistGroups.length, "playlista", "playlisty", "playlist")}
+        </span>
+        {playlistGroups.map((group) => {
+          const isExpanded = expandedPlaylistId === group.id;
+          const queue = { kind: "playlist", playlistId: group.id } as const;
+          return (
+            <section key={group.id} className="playlist-group">
+              <div className="track-row">
                 <button
                   type="button"
-                  className={
-                    justSaved
-                      ? "profile-about-me-save-btn is-saved"
-                      : "profile-about-me-save-btn"
+                  className="track-row-main"
+                  aria-expanded={isExpanded}
+                  aria-label={`${isExpanded ? "Zwiń" : "Pokaż"} utwory: ${group.title}`}
+                  onClick={() =>
+                    setExpandedPlaylistId(isExpanded ? null : group.id)
                   }
-                  disabled={!isAboutMeChanged && !justSaved}
-                  onClick={handleSaveAboutMe}
                 >
-                  {justSaved ? (
-                    <>
-                      <Icon name="check" size={14} /> Zapisano
-                    </>
-                  ) : (
-                    "Zapisz"
-                  )}
+                  <Thumbnail track={group} />
+                  <span className="track-row-copy">
+                    <strong>{group.title}</strong>
+                    <span>{tracksLabel(group.tracks.length)}</span>
+                  </span>
+                  <Icon
+                    name="chevron-down"
+                    size={16}
+                    className={isExpanded ? "chevron is-open" : "chevron"}
+                  />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn--small"
+                  aria-label={`Odtwórz playlistę ${group.title}`}
+                  data-tip="Odtwórz playlistę"
+                  disabled={group.tracks.length === 0}
+                  onClick={() => onPlayQueue(queue, group.tracks[0].id)}
+                >
+                  <Icon name="play" size={14} />
                 </button>
               </div>
-            </div>
-          </div>
-        ) : (
-          <>
-            {activeTab === "genres" ? (
-              <div className="library-genre-filters" role="listbox" aria-label="Genres">
-                <KaTeXTooltip formula="\text{All genres}">
-                  <button
-                    type="button"
-                    role="option"
-                    aria-label="All genres"
-                    aria-selected={genreFilter === "all"}
-                    className={genreFilter === "all" ? "is-active" : undefined}
-                    onClick={() => setGenreFilter("all")}
-                  >
-                    Wszystkie
-                  </button>
-                </KaTeXTooltip>
-                {genreOptions.map((category) => (
-                  <KaTeXTooltip
-                    key={category}
-                    formula={`\\text{Genre:}~\\text{${escapeTex(formatCategory(category))}}`}
-                  >
-                    <button
-                      type="button"
-                      role="option"
-                      aria-label={`Filter genre ${formatCategory(category)}`}
-                      aria-selected={genreFilter === category}
-                      className={genreFilter === category ? "is-active" : undefined}
-                      onClick={() => setGenreFilter(category)}
-                    >
-                      {formatCategory(category)}
-                    </button>
-                  </KaTeXTooltip>
-                ))}
-                {hasUncategorizedTracks ? (
-                  <KaTeXTooltip formula="\text{Tracks without a genre}">
-                    <button
-                      type="button"
-                      role="option"
-                      aria-label="Tracks without a genre"
-                      aria-selected={genreFilter === "uncategorized"}
-                      className={
-                        genreFilter === "uncategorized" ? "is-active" : undefined
-                      }
-                      onClick={() => setGenreFilter("uncategorized")}
-                    >
-                      Bez kategorii
-                    </button>
-                  </KaTeXTooltip>
-                ) : null}
-              </div>
-            ) : null}
 
-            <div className="library-toolbar">
-              <h2 className="library-section-title">
-                {activeTab === "favorites"
-                  ? "Moje Ulubione"
-                  : activeTab === "genres" && genreFilter !== "all"
-                    ? genreFilter === "uncategorized"
-                      ? "Bez kategorii"
-                      : formatCategory(genreFilter)
-                    : activeTab === "genres"
-                      ? "Gatunki"
-                      : activeProfileName}
-              </h2>
-              <div className="library-toolbar-actions">
-                <span className="library-toolbar-count">
-                  {visibleTracks.length} items
-                </span>
-                <KaTeXTooltip formula={`\\text{${escapeTex(playQueueLabel)}}`}>
-                  <button
-                    type="button"
-                    className="library-queue-play"
-                    aria-label={playQueueLabel}
-                    disabled={busy || visibleTracks.length === 0}
-                    onClick={() =>
-                      onPlayQueue(selectedQueue, visibleTracks[0]?.id ?? null)
-                    }
-                  >
-                    <Icon name="play" size={13} />
-                  </button>
-                </KaTeXTooltip>
-              </div>
-            </div>
-
-            {visibleTracks.length === 0 ? (
-              <div className="library-empty library-empty--manager">
-                <Icon name="music" size={28} />
-                <span>
-                  {activeTab === "favorites"
-                    ? "No favorite tracks"
-                    : "Your profile is empty"}
-                </span>
-              </div>
-            ) : (
-              <div className="library-grid">
-                {visibleTracks.map((track, index) => {
-                  const isBeingDragged = draggedTrackIndex === index;
-                  const isDropTarget = dropTargetIndex === index;
-                  const currentDropPos = isDropTarget ? dropPlacement : null;
-
-                  return (
-                    <TrackCard
-                      key={track.id}
-                      track={track}
-                      index={index}
-                      draggable={true}
-                      isDragging={isBeingDragged}
-                      dropPosition={currentDropPos}
-                      onDragStart={handleDragStart}
-                      onDragEnd={handleDragEnd}
-                      onDragOver={handleDragOver}
-                      onDragLeave={handleDragLeave}
-                      onDrop={handleDrop}
-                      onMoveToProfile={onMoveTrackToProfile}
-                      active={track.id === currentTrackId}
-                      expanded={track.id === expandedTrackId}
-                      favorite={favoriteSet.has(track.id)}
-                      category={categoryByTrack.get(track.id) ?? null}
-                      activeProfileName={activeProfileName}
-                      busy={busy}
-                      onSelect={onSelect}
-                      onToggleExpanded={toggleExpanded}
-                      onSelectGenre={selectGenre}
-                      onToggleFavorite={onToggleFavorite}
-                      onRemove={onRemove}
-                      onViewPlaylist={handleViewPlaylist}
-                    />
-                  );
-                })}
-              </div>
-            )}
-          </>
-        )}
-    </>
-  );
-}, (previous, next) => {
-  return (
-    previous.tracks === next.tracks &&
-    previous.activeProfileName === next.activeProfileName &&
-    previous.currentTrackCategory === next.currentTrackCategory &&
-    previous.currentTrackId === next.currentTrackId &&
-    previous.favoriteTrackIds === next.favoriteTrackIds &&
-    previous.favoritesOnly === next.favoritesOnly &&
-    previous.busy === next.busy &&
-    previous.userAboutMe === next.userAboutMe &&
-    previous.onUserAboutMeChange === next.onUserAboutMeChange &&
-    previous.onImport === next.onImport &&
-    previous.onAddLink === next.onAddLink &&
-    previous.onDropFiles === next.onDropFiles &&
-    previous.onSelect === next.onSelect &&
-    previous.onRemove === next.onRemove &&
-    previous.onToggleFavorite === next.onToggleFavorite &&
-    previous.onPlayQueue === next.onPlayQueue &&
-    previous.onReorderTracks === next.onReorderTracks &&
-    previous.onMoveTrackToProfile === next.onMoveTrackToProfile
-  );
+              {isExpanded ? (
+                <ul className="track-list playlist-group-tracks">
+                  {group.tracks.map((track, index) => {
+                    const isCurrent = isCurrentTrack(track);
+                    const isFavorite = favoriteSet.has(track.id);
+                    return (
+                      <li
+                        key={track.id}
+                        className={isCurrent ? "track-row is-active" : "track-row"}
+                      >
+                        <button
+                          type="button"
+                          className="track-row-main"
+                          aria-label={`Odtwórz ${track.title}`}
+                          onClick={() => onPlayQueue(queue, track.id)}
+                        >
+                          <span className="track-row-index">
+                            {isCurrent ? <Icon name="play" size={12} /> : index + 1}
+                          </span>
+                          <span className="track-row-copy">
+                            <strong>{track.title}</strong>
+                            {track.author ? <span>{track.author}</span> : null}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className={
+                            isFavorite
+                              ? "icon-btn icon-btn--small like-btn is-favorite"
+                              : "icon-btn icon-btn--small like-btn"
+                          }
+                          aria-label={
+                            isFavorite
+                              ? `Usuń z ulubionych: ${track.title}`
+                              : `Dodaj do ulubionych: ${track.title}`
+                          }
+                          aria-pressed={isFavorite}
+                          onClick={() => onToggleFavorite(track.id)}
+                        >
+                          <Icon name={isFavorite ? "heart-filled" : "heart"} size={16} />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
+            </section>
+          );
+        })}
+      </div>
+    );
+  }
 });
 
-function escapeTex(value: string): string {
-  return value.replace(/([\\{}$&#^_~%])/g, "\\$1");
-}
-
-function formatCategory(category: TrackCategory): string {
-  return category.replace(/_/g, " ");
+function GenreOption({
+  label,
+  ariaLabel,
+  selected,
+  onSelect,
+}: {
+  label: string;
+  ariaLabel: string;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="option"
+      aria-label={ariaLabel}
+      aria-selected={selected}
+      className={selected ? "chip is-active" : "chip"}
+      onClick={onSelect}
+    >
+      {label}
+    </button>
+  );
 }

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Track } from "../../types";
 import { MusicLibrary } from "./MusicLibrary";
@@ -53,7 +53,7 @@ describe("MusicLibrary delete action", () => {
   it("does not change playback when browsing, until the queue play button is pressed", () => {
     const { onPlayQueue } = renderLibrary();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Ostatni" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Ostatnie" }));
     expect(onPlayQueue).not.toHaveBeenCalled();
 
     fireEvent.click(
@@ -96,7 +96,7 @@ describe("MusicLibrary delete action", () => {
   });
 
   it("switches to Playlisty tab and shows all tracks in the playlist", () => {
-    const onSelect = vi.fn();
+    const onPlayQueue = vi.fn();
     const playlistTrack1: Track = {
       id: "youtube:pl-1",
       title: "Zdechły Osa - Patolove",
@@ -130,10 +130,10 @@ describe("MusicLibrary delete action", () => {
         onImport={vi.fn()}
         onAddLink={vi.fn()}
         onDropFiles={vi.fn()}
-        onSelect={onSelect}
+        onSelect={vi.fn()}
         onRemove={vi.fn()}
         onToggleFavorite={vi.fn()}
-        onPlayQueue={vi.fn()}
+        onPlayQueue={onPlayQueue}
       />,
     );
 
@@ -145,7 +145,7 @@ describe("MusicLibrary delete action", () => {
     expect(screen.getByText("2 utwory")).toBeInTheDocument();
 
     // Click "Pokaż utwory"
-    fireEvent.click(screen.getByRole("button", { name: "Pokaż utwory" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pokaż utwory: Polski Punk i Trap" }));
 
     // Both tracks must be visible
     expect(screen.getByText("Zdechły Osa - Patolove")).toBeInTheDocument();
@@ -153,7 +153,10 @@ describe("MusicLibrary delete action", () => {
 
     // Clicking a track triggers playback
     fireEvent.click(screen.getByRole("button", { name: "Odtwórz Limp Bizkit - Rollin" }));
-    expect(onSelect).toHaveBeenCalledWith("youtube:pl-2");
+    expect(onPlayQueue).toHaveBeenCalledWith(
+      { kind: "playlist", playlistId: "PL_TEST_123" },
+      "youtube:pl-2",
+    );
   });
 
   it("exposes the move to opposite category button and invokes callback", () => {
@@ -248,5 +251,50 @@ describe("MusicLibrary delete action", () => {
 
     // Dropping at bottom of item 1 moves item 0 to index 1
     expect(onReorderTracks).toHaveBeenCalledWith(0, 1);
+  });
+
+  it("filters by title or author and keeps the order locked meanwhile", async () => {
+    const onReorderTracks = vi.fn();
+    const other: Track = { ...track, id: "track-2", title: "Żółw", author: "Osa" };
+    render(
+      <MusicLibrary
+        tracks={[track, other]}
+        activeProfileName="Deep Work"
+        currentTrackCategory={null}
+        currentTrackId={null}
+        favoriteTrackIds={[]}
+        favoritesOnly={false}
+        busy={false}
+        onImport={vi.fn()}
+        onAddLink={vi.fn()}
+        onDropFiles={vi.fn()}
+        onSelect={vi.fn()}
+        onRemove={vi.fn()}
+        onToggleFavorite={vi.fn()}
+        onPlayQueue={vi.fn()}
+        onReorderTracks={onReorderTracks}
+      />,
+    );
+    const search = screen.getByRole("searchbox", {
+      name: "Szukaj utworu lub wykonawcy",
+    });
+
+    fireEvent.change(search, { target: { value: "osa zolw" } });
+    await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(1));
+    expect(screen.getByText("1 utwór")).toBeInTheDocument();
+
+    const [card] = screen.getAllByRole("article");
+    const dataTransfer = { setData: vi.fn(), effectAllowed: "move" };
+    fireEvent.dragStart(card, { dataTransfer });
+    fireEvent.drop(card, { clientY: 0, dataTransfer });
+    expect(onReorderTracks).not.toHaveBeenCalled();
+
+    fireEvent.change(search, { target: { value: "nic takiego" } });
+    expect(
+      await screen.findByText("Nic nie pasuje do „nic takiego”."),
+    ).toBeInTheDocument();
+
+    fireEvent.keyDown(search, { key: "Escape" });
+    await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(2));
   });
 });

@@ -192,7 +192,7 @@ describe("TimerSettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Apply timer settings" }));
 
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "Enter a goal before choosing a finite timer.",
+      "Najpierw wpisz cel tej sesji.",
     );
     expect(screen.getByRole("textbox", { name: "Work goal" })).toHaveAttribute(
       "aria-invalid",

@@ -1,47 +1,32 @@
 import type { TimerKind } from "../../../types";
-import { TimerTab } from "./TimerTab";
 
 interface TimerTypeTabsProps {
   kind: TimerKind;
-  shouldReduceMotion: boolean;
   onChooseKind: (kind: TimerKind) => void;
 }
 
-export function TimerTypeTabs({
-  kind,
-  shouldReduceMotion,
-  onChooseKind,
-}: TimerTypeTabsProps) {
+const KINDS: Array<{ kind: TimerKind; label: string; ariaLabel: string }> = [
+  { kind: "intervals", label: "Interwały", ariaLabel: "Intervals" },
+  { kind: "timer", label: "Minutnik", ariaLabel: "Timer" },
+  { kind: "infinite", label: "Bez limitu", ariaLabel: "Infinite" },
+];
+
+export function TimerTypeTabs({ kind, onChooseKind }: TimerTypeTabsProps) {
   return (
-    <div
-      className="timer-tabs timer-tabs--primary"
-      role="tablist"
-      aria-label="Timer type"
-    >
-      <TimerTab
-        active={kind === "intervals"}
-        icon="intervals"
-        label="Interwały"
-        ariaLabel="Intervals"
-        reducedMotion={shouldReduceMotion}
-        onClick={() => onChooseKind("intervals")}
-      />
-      <TimerTab
-        active={kind === "timer"}
-        icon="stopwatch"
-        label="Minutnik"
-        ariaLabel="Timer"
-        reducedMotion={shouldReduceMotion}
-        onClick={() => onChooseKind("timer")}
-      />
-      <TimerTab
-        active={kind === "infinite"}
-        icon="infinity"
-        label="Ciągły"
-        ariaLabel="Infinite"
-        reducedMotion={shouldReduceMotion}
-        onClick={() => onChooseKind("infinite")}
-      />
+    <div className="segmented" role="tablist" aria-label="Timer type">
+      {KINDS.map((option) => (
+        <button
+          key={option.kind}
+          type="button"
+          role="tab"
+          aria-selected={option.kind === kind}
+          aria-label={option.ariaLabel}
+          className={option.kind === kind ? "is-active" : undefined}
+          onClick={() => onChooseKind(option.kind)}
+        >
+          {option.label}
+        </button>
+      ))}
     </div>
   );
 }

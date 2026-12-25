@@ -13,6 +13,8 @@ interface YouTubePlayerProps {
   onPlaying: (playing: boolean) => void;
   onEnded: () => void;
   onError: (message: string) => void;
+  /** The provider's script did not load; RemotePlayer decides what to do. */
+  onLoadError: (message: string) => void;
   onTrackChange?: (info: RemoteTrackInfo) => void;
 }
 
@@ -86,6 +88,7 @@ export function YouTubePlayer({
   onPlaying,
   onEnded,
   onError,
+  onLoadError,
   onTrackChange,
 }: YouTubePlayerProps) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -100,6 +103,7 @@ export function YouTubePlayer({
     onDuration,
     onEnded,
     onError,
+    onLoadError,
     onPlaying,
     onTime,
     onTrackChange,
@@ -109,6 +113,7 @@ export function YouTubePlayer({
     onDuration,
     onEnded,
     onError,
+    onLoadError,
     onPlaying,
     onTime,
     onTrackChange,
@@ -375,12 +380,12 @@ export function YouTubePlayer({
             },
             onError: (event) => {
               const code = event.data;
-              let msg = `YouTube player error (${code}).`;
-              if (code === 2) msg = "Invalid YouTube video or playlist parameter.";
-              else if (code === 5) msg = "HTML5 player error on YouTube.";
-              else if (code === 100) msg = "YouTube video or playlist not found.";
+              let msg = `Błąd odtwarzacza YouTube (${code}).`;
+              if (code === 2) msg = "Ten link do YouTube jest nieprawidłowy.";
+              else if (code === 5) msg = "YouTube nie może teraz odtworzyć tego filmu.";
+              else if (code === 100) msg = "YouTube nie znajduje tego filmu ani playlisty.";
               else if (code === 101 || code === 150)
-                msg = "Playback not allowed outside YouTube by owner.";
+                msg = "Autor nie pozwala odtwarzać tego filmu poza YouTube.";
               callbacksRef.current.onError(msg);
             },
           },
@@ -388,7 +393,7 @@ export function YouTubePlayer({
       })
       .catch((error: unknown) => {
         if (!disposed) {
-          callbacksRef.current.onError(
+          callbacksRef.current.onLoadError(
             error instanceof Error ? error.message : String(error),
           );
         }
@@ -538,8 +543,9 @@ function loadYouTubeApi(): Promise<YouTubeApi> {
     script.async = true;
     script.onerror = () => {
       cleanup();
+      script.remove();
       youtubeApiPromise = null;
-      reject(new Error("Could not load YouTube player."));
+      reject(new Error("Nie udało się załadować odtwarzacza YouTube."));
     };
     document.head.appendChild(script);
   });

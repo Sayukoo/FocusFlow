@@ -1,13 +1,14 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
+import { createSignal } from "../../lib/signal";
 import { PlaybackControls } from "./PlaybackControls";
 
 function createProps(): ComponentProps<typeof PlaybackControls> {
   return {
     isPlaying: false,
-    progress: 0,
-    duration: 180,
+    progress: createSignal(0),
+    duration: createSignal(180),
     onTogglePlay: vi.fn(),
     onNext: vi.fn(),
     onPrevious: vi.fn(),

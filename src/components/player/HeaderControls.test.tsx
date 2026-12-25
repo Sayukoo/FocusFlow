@@ -62,22 +62,4 @@ describe("HeaderControls", () => {
     );
     expect(onOpenHub).toHaveBeenCalledTimes(1);
   });
-
-  it("opens timer settings from the header timer button", () => {
-    const onOpenTimerSettings = vi.fn();
-
-    render(
-      <HeaderControls
-        windowPinned={false}
-        volume={0.7}
-        onSetWindowPinned={vi.fn()}
-        onOpenHub={vi.fn()}
-        onOpenTimerSettings={onOpenTimerSettings}
-      />
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: /open timer settings/i }));
-    expect(onOpenTimerSettings).toHaveBeenCalledTimes(1);
-  });
 });
-

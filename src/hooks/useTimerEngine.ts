@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { startAppLock, stopAppLock } from "../lib/appLock";
 import { announcePhaseTransition } from "../lib/phaseCues";
+import { createSignal } from "../lib/signal";
 import {
   createTimerClock,
   getIntervalPhase,
@@ -36,7 +37,8 @@ export function useTimerEngine({
   const [timerSettings, setTimerSettings] =
     useState<TimerSettings>(DEFAULT_TIMER_SETTINGS);
   const [sessionStarted, setSessionStarted] = useState(false);
-  const [elapsed, setElapsed] = useState(0);
+  // PERF: a signal, not state — see lib/signal.ts.
+  const [elapsed] = useState(() => createSignal(0));
 
   const setSessionActive = useCallback((active: boolean) => {
     const wasActive = sessionStartedRef.current;
@@ -136,7 +138,6 @@ export function useTimerEngine({
     sessionStartedRef,
     setSessionActive,
     elapsed,
-    setElapsed,
     lastAnnouncedPhaseRef,
     duckingMultiplier,
     duckingMultiplierRef,

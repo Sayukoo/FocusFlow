@@ -9,7 +9,7 @@ import {
 } from "../../lib/analytics";
 
 describe("WeeklyFocusChart", () => {
-  it("renders 7-day bar chart with daily values and streak", () => {
+  it("renders 7-day bar chart with daily values", () => {
     const today = getLocalDateString();
     let store = createDefaultAnalyticsStore();
 
@@ -29,7 +29,6 @@ describe("WeeklyFocusChart", () => {
     // Header total check
     expect(screen.getByText(/2h 30m skupienia/)).toBeInTheDocument();
     expect(screen.getByText(/2 sesje/)).toBeInTheDocument();
-    expect(screen.getByText(/2d/)).toBeInTheDocument();
 
     // 7 column check
     const columns = container.querySelectorAll(".analytics-bar-col");

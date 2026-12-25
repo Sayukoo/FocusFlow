@@ -10,11 +10,12 @@ A **desktop focus-music player** built with **Tauri 2 + React 19 + TypeScript**.
 It lets the user play local music files or remote tracks (YouTube / Spotify / SoundCloud / TikTok) while running a focus timer with Gemini-generated subtasks (mini-goals). Think Brain.fm, self-hosted.
 
 **Key UX ideas:**
-- Full-screen immersive dark UI — no distractions.
-- Large countdown timer in the center.
-- Optional AI subtasks (mini-goals) generated from a "Work Goal" text input.
-- Animated blurred thumbnail backdrop reacts to the playing track.
-- "Window Pin" mode shrinks the window and pins it always-on-top in the top-right corner.
+- One calm landscape scene; the sun crosses the sky once per phase, a break swaps it for the moon.
+- The countdown dominates. Everything else is quiet and fades while music plays.
+- Optional AI subtasks (mini-goals) generated from the main goal.
+- Extras stay one key away: background sounds, parked thoughts, statistics, themes.
+- **The mini window comes first.** The app starts as a small window pinned on top in a corner of the screen, and stays like that most of the time. It has three sizes: large 360×420, small 300×136, pill 196×89.
+- A companion (cat, fox, owl, capybara…) lives in the landscape: it reads while the user works, rests during breaks, reacts to petting and to being carried around, and says a few words now and then.
 
 ---
 
@@ -26,6 +27,8 @@ It lets the user play local music files or remote tracks (YouTube / Spotify / So
 | Frontend | React 19, TypeScript |
 | Build | Vite |
 | CSS | Single vanilla CSS file (`src/styles.css`) — **no Tailwind** |
+| Fonts | Figtree (UI), Outfit (digits), bundled via `@fontsource-variable` |
+| Icons | Phosphor (MIT) paths, copied into `src/components/ui/iconShapes.ts` |
 | AI | Google Gemini API (`VITE_GEMINI_API_KEY` in `.env.local`) |
 | Tests | Vitest + Testing Library |
 | Release builder | `node scripts/build-release.mjs` |
@@ -35,78 +38,76 @@ It lets the user play local music files or remote tracks (YouTube / Spotify / So
 ## 3. Directory tree (annotated)
 
 ```
-e:/Programowanie/brainfm/
+focusflow/
 ├── src/
-│   ├── App.tsx                    # Root component. Owns all global state.
-│   ├── main.tsx                   # Vite entry point.
+│   ├── App.tsx                    # Root component. Connects the hooks to FocusPlayer.
+│   ├── main.tsx                   # Entry point: fonts, styles, theme before first paint.
 │   ├── types.ts                   # ALL shared TypeScript types & defaults.
-│   ├── styles.css                 # SINGLE global stylesheet (~3800 lines).
-│   │                              #   Sections are separated by comments.
+│   ├── styles.css                 # SINGLE global stylesheet; table of contents at the top.
 │   │
 │   ├── lib/                       # Pure logic — no React, no JSX
+│   │   ├── signal.ts              # Tiny observable for values that change every second
+│   │   ├── timer.ts               # Timer math, labels, progress, restart/skip targets
+│   │   ├── themes.ts, color.ts    # Palettes, break ("nightfall") palette, CSS variables
+│   │   ├── coverPalette.ts        # Dominant colours of a cover
+│   │   ├── landscape.ts, sunPath.ts # Generated terrain and snow, position of the sun
+│   │   ├── miniWindow.ts          # Sizes and corners of the mini window, layout sent to Rust
+│   │   ├── window.ts, windowMenu.ts # Bridge to the native window, its right-click menu
+│   │   ├── companion.ts, companionLines.ts # Moods, outfits and remarks of the companion
+│   │   ├── companionSpot.ts, eggSpot.ts # Where the companion and the egg of the day are
+│   │   ├── occasions.ts, keepsakes.ts # Special days; things found (localStorage)
+│   │   ├── ambient.ts             # Background sounds: generator + Web Audio engine
+│   │   ├── ambientWorker.ts       # Renders those sounds off the main thread
+│   │   ├── preferences.ts         # Theme, motion, ambient levels (localStorage)
+│   │   ├── thoughts.ts            # Parked thoughts (localStorage)
+│   │   ├── analytics.ts           # Focus statistics, streak, daily goal
 │   │   ├── audio.ts               # Track loading, Tauri FS, remote detection
-│   │   ├── autostart.ts           # OS autostart via Tauri plugin
 │   │   ├── gemini.ts              # Gemini API client (mini-goals + track category)
-│   │   ├── phaseCues.ts           # Voice / sound cue scheduling for timer phases
-│   │   ├── profiles.ts            # Music profile CRUD (localStorage)
-│   │   ├── timer.ts               # Timer math, normalization, mini-goal helpers
-│   │   ├── voicePacks.ts          # ElevenLabs calm-female voice pack loader
-│   │   └── window.ts              # Native window pin/restore logic (Tauri)
+│   │   ├── phaseCues.ts, voicePacks.ts # Voice / sound cues for timer phases
+│   │   ├── profiles.ts, defaultTracks.ts, shuffle.ts, search.ts, format.ts
+│   │   ├── autostart.ts           # Start together with Windows
+│   │   └── appLock.ts, discord.ts # Not wired to the UI at the moment
 │   │
-│   ├── hooks/                     # Custom React hooks
-│   │   └── useAudioLibrary.ts     # Master hook: owns all audio + timer state
+│   ├── hooks/
+│   │   ├── useAudioLibrary.ts     # Master hook: combines everything below for App
+│   │   ├── useTimerEngine.ts, useAudioPlaybackEngine.ts, useTrackLibrary.ts
+│   │   ├── useProfileManager.ts, useAnalyticsTracker.ts
+│   │   ├── useSignal.ts           # useSignal / useSignalValue(signal, select)
+│   │   ├── usePreferences.ts, useTheme.ts, useAmbient.ts, useThoughts.ts
+│   │   ├── useMiniWindow.ts, useWindowDrag.ts # Size changes under a fade, dragging
+│   │   ├── useCompanion.ts        # What the companion does and says
+│   │   ├── useKeepsakes.ts, useDayMoment.ts, useSunglasses.ts, useClock.ts, useViewport.ts
+│   │   └── useKeyboardShortcuts.ts, useIdleDetection.ts, usePresence.ts, useTrackCategory.ts
 │   │
 │   ├── components/
-│   │   ├── index.ts               # Re-exports every public component
-│   │   │
-│   │   ├── player/                # Main player shell & controls
-│   │   │   ├── FocusPlayer.tsx    # Root player component (renders shell layout)
-│   │   │   ├── HeaderControls.tsx # Top-right icon buttons (pin, library, profile)
-│   │   │   ├── PlaybackControls.tsx # Seek bar, play/pause/next/prev, volume
-│   │   │   └── ThumbnailBackground.tsx # Animated blurred backdrop (thumbnail → bg)
-│   │   │
-│   │   ├── settings/              # Modal panels opened from the player
-│   │   │   ├── TimerSettings.tsx  # Full-screen timer/goal/mini-goals settings panel
-│   │   │   └── ProfilePicker.tsx  # Profile selector + "About me" AI context editor
-│   │   │
-│   │   ├── library/               # Music library drawer
-│   │   │   └── MusicLibrary.tsx   # Track list, import, delete, YouTube/link add
-│   │   │
-│   │   ├── tasks/                 # Task / mini-goal editing
-│   │   │   └── MiniGoalChecklist.tsx # Inline editable checkbox list of mini-goals
-│   │   │
-│   │   ├── audio/                 # Remote provider embeds (iframes)
-│   │   │   ├── RemotePlayer.tsx   # Dispatcher — picks the right player by source
-│   │   │   ├── YouTubePlayer.tsx
-│   │   │   ├── SpotifyPlayer.tsx
-│   │   │   ├── SoundCloudPlayer.tsx
-│   │   │   └── TikTokPlayer.tsx
-│   │   │
-│   │   └── ui/                    # Generic UI primitives
-│   │       ├── Icon.tsx           # SVG icon sprite wrapper
-│   │       ├── KaTeXTooltip.tsx   # Hover tooltip with KaTeX math rendering
-│   │       └── MobileMenu.tsx     # Full-screen bottom sheet (mobile/narrow layouts)
+│   │   ├── scene/                 # Scene (sky, sun, terrain), SceneLife (everything alive), Surprises
+│   │   ├── companion/             # Companion, CompanionFigure (drawings), Hat, motions
+│   │   ├── player/                # Main screen
+│   │   │   ├── FocusPlayer.tsx    # Shell; owns which panel is open
+│   │   │   ├── MiniPlayer.tsx     # The two smallest windows: card and pill
+│   │   │   ├── SessionClock.tsx   # Phase line + countdown (renders every second)
+│   │   │   ├── ModeMenu.tsx       # Session kind, opened from the phase line
+│   │   │   ├── GoalLine.tsx       # Inline main goal
+│   │   │   ├── HeaderControls.tsx, FocusStatsBadge.tsx
+│   │   │   ├── PlaybackControls.tsx, SeekBar.tsx, VolumeSlider.tsx, SpeedControl.tsx
+│   │   │   └── TrackMetaDisplay.tsx, PlaylistTracksModal.tsx
+│   │   ├── panels/                # Lazily loaded: menu, settings, companion, stats, ambient, thoughts, shortcuts
+│   │   ├── hub/                   # HubPanel (library drawer), ProfileChips, WeeklyFocusChart
+│   │   ├── library/               # MusicLibrary, TrackCard (one row), LibraryDropzone
+│   │   ├── settings/              # TimerSettings ("Ustaw sesję"), GeminiApiKeySection
+│   │   ├── tasks/MiniGoalChecklist.tsx
+│   │   ├── audio/                 # Remote provider embeds (iframes), RemotePlayer dispatches
+│   │   └── ui/                    # Sheet, TooltipHost, Icon, Toggle, Confetti, Thumbnail
 │   │
-│   ├── test/                      # Shared Vitest/Testing Library setup
-│   └── assets/                    # Static assets (fonts, images)
+│   └── test/                      # Shared Vitest/Testing Library setup
 │
 ├── src-tauri/                     # Rust/Tauri native layer
-│   ├── src/main.rs                # Tauri app entry + commands
-│   ├── tauri.conf.json            # Window size, permissions, app ID
-│   └── Cargo.toml
-│
-├── scripts/
-│   └── build-release.mjs          # Regenerates icons + builds portable .exe
-│
-├── release/
-│   └── FocusFlow-portable.exe     # Build artifact — DO NOT commit changes here
-│
+│   └── src/mini_window.rs         # The window: corners, sizes, dragging, tray (+ mini_window/)
+├── scripts/build-release.mjs      # Regenerates icons + builds portable .exe
+├── release/                       # Build artifacts (git-ignored) — never edit by hand
 ├── docs/                          # Design notes (optional reading)
 ├── .env.example                   # Shows which env vars are needed
-├── .env.local                     # Actual secrets — NEVER commit
-├── package.json
-├── vite.config.ts
-└── tsconfig.json
+└── .env.local                     # Actual secrets — NEVER commit
 ```
 
 ---
@@ -141,32 +142,38 @@ e:/Programowanie/brainfm/
 - `getIntervalPhase(elapsedMs, settings)` — returns current work/break phase state
 
 ### `src/hooks/useAudioLibrary.ts` — global stateful hook
-- Owns: tracks list, currentTrack, isPlaying, volume, progress, timer state, mini-goals, profiles
+- Owns: tracks list, currentTrack, isPlaying, volume, timer settings, mini-goals, profiles
+- Returns `progress`, `duration` and `elapsed` as **signals**, not state
 - Consumed only by `App.tsx` — props flow down to `FocusPlayer`
 
-### `src/App.tsx` — root
-- Instantiates `useAudioLibrary()`
-- Manages `windowPinned` state
-- Renders `FocusPlayer` with all props
-
 ### `src/components/player/FocusPlayer.tsx` — main shell
-- Renders: `ThumbnailBackground`, `focus-atmosphere`, `focus-vignette`, header, profile picker, mobile menu, center timer + goals, footer player controls
-- Imports all child components
-- **Does NOT own state** — receives everything via props
+- Renders `Scene`, header, centre (clock, goal, checklist), footer, panels, `TooltipHost`
+- Owns UI state only: which panel is open, preferences, ambient levels, parked thoughts
+- Does not subscribe to every tick; only `SessionClock`, `MiniPlayer`, `SeekBar` and `Scene` do
+- `wantedView` is what should be on screen, `view` (from `useMiniWindow`) what is drawn; panels need room, so a tiny window grows for them and shrinks back
 
-### `src/components/settings/TimerSettings.tsx` — settings panel
-- Has an AI "Generate" button that calls `generateMiniGoalsDetailed`
-- On success: updates both the Work Goal input (with `improvedGoal`) and mini-goals list
-- `handleApply` persists all draft settings to parent via `onTimerSettingsChange`
+### `src/components/scene/SceneLife.tsx` — companion and finds
+- Keeps remarks and reactions out of `FocusPlayer`, so a blink does not render the player
+- `useCompanion` decides on mood, reaction and line; `Companion` draws them; gestures are one-off Web Animations in `motions.ts`
 
-### `src/components/settings/ProfilePicker.tsx` — profile + "About me"
-- Contains `<textarea maxLength={4000}>` for the userAboutMe field
-- Save button calls `onUserAboutMeChange` which propagates up to `App.tsx` → `TimerSettings`
+### `src-tauri/src/mini_window.rs` — the native window
+- See section 8. `geometry.rs` is pure and tested, `native.rs` holds the Win32 calls, `native_elsewhere.rs` the fallback for other systems
 
-### `src/components/player/ThumbnailBackground.tsx` — animated backdrop
-- Crossfades between two thumbnail URLs using CSS animations
-- Three overlapping blurred image layers (far/mid/near) with independent drift animations
-- When `isPlaying=true` → breathing animation intensifies and opacity/saturation increases
+### `src/components/settings/TimerSettings.tsx` — session panel
+- The "Generate mini goals" button calls `generateMiniGoalsDetailed`
+- On success: updates both the goal field (with `improvedGoal`) and the mini-goals list
+- Edits are a draft; `handleApply` passes them up via `onChange`
+
+### `src/components/library/MusicLibrary.tsx` — library body
+- Tabs, search, drag & drop order (only in the unfiltered "Wszystkie" tab)
+- The "Informacja o mnie" tab holds the `<textarea maxLength={4000}>` for `userAboutMe`
+
+### `src/components/ui/Sheet.tsx` — every panel
+- `variant`: `dialog`, `drawer` or `popover`; full-bleed in the mini window
+- Owns backdrop, focus trap, Escape, focus restore and enter/exit motion
+
+### `src/components/ui/TooltipHost.tsx` — the only tooltip
+- Add `data-tip="…"` (and optionally `data-tip-key="L"`) to any element
 
 ---
 
@@ -174,18 +181,20 @@ e:/Programowanie/brainfm/
 
 ```
 useAudioLibrary()  (hooks/useAudioLibrary.ts)
-    │
+    │   signals: elapsed, progress, duration
     └─ App.tsx  [windowPinned state here]
-         │
-         └─ FocusPlayer  (props only: no local state for audio)
-              ├─ ThumbnailBackground  (thumbnail, isPlaying)
-              ├─ HeaderControls  (pin toggle)
-              ├─ ProfilePicker  (userAboutMe editor)
-              ├─ TimerSettingsModal  (goal, mini-goals, voice, duration)
-              ├─ MusicLibrary  (track list + import)
-              ├─ MiniGoalChecklist  (inline checkbox editing on main screen)
-              └─ PlaybackControls  (seek bar, play/pause, volume)
+         └─ FocusPlayer  [open panel, preferences, ambient, thoughts, keepsakes]
+              ├─ Scene            ← elapsed (writes transforms directly)
+              ├─ SceneLife        [companion, egg, stars, snow, confetti]
+              ├─ MiniPlayer       ← elapsed (small and pill, instead of all below)
+              ├─ SessionClock     ← elapsed
+              ├─ GoalLine, MiniGoalChecklist
+              ├─ PlaybackControls → SeekBar ← progress, duration
+              └─ panels/*, HubPanel, TimerSettings  (lazy, inside Sheet)
 ```
+
+**Rule:** anything that changes every second goes through a signal and is read with
+`useSignalValue` in the smallest component that shows it.
 
 ---
 
@@ -195,9 +204,9 @@ useAudioLibrary()  (hooks/useAudioLibrary.ts)
 |---|---|
 | Mini-goal generation | `src/lib/gemini.ts` → `generateMiniGoalsDetailed` |
 | Mini-goal UI trigger | `src/components/settings/TimerSettings.tsx` → `requestMiniGoals` |
-| improvedGoal applied | `TimerSettings.tsx` lines ~249-258: sets `goalDraft` + `draftSettings.goal` |
+| improvedGoal applied | `TimerSettings.tsx` → `requestMiniGoals`: sets `goalDraft` + `draftSettings.goal` |
 | userAboutMe storage | `TimerSettings.userAboutMe` field in `TimerSettings` type |
-| userAboutMe UI | `ProfilePicker.tsx` → textarea |
+| userAboutMe UI | `MusicLibrary.tsx` → "Informacja o mnie" tab |
 | Track genre AI | `src/lib/gemini.ts` → `categorizeTrackWithStatus` |
 
 **Prompt design:** The Gemini prompt explicitly instructs the model that `userAboutMe` is psychological / contextual memory (not a literal task list), and to use it to reduce friction and adapt to the user's anxieties or role.
@@ -206,25 +215,29 @@ useAudioLibrary()  (hooks/useAudioLibrary.ts)
 
 ## 7. CSS architecture
 
-Master entry point: **`src/styles.css`** — single vanilla CSS file (~7000 lines, no Tailwind, no preprocessor). Sections are separated by comments (base / player / library / settings / menu / pinned).
+Everything is in **`src/styles.css`** — vanilla CSS, no Tailwind, no preprocessor. The numbered sections are listed at the top of the file.
 
-**z-index layers (low → high):**
-1. `thumbnail-bg` (z-index: 0)
-2. `focus-atmosphere` (z-index: 0)
-3. `focus-vignette` (z-index: 1)
-4. `focus-top / focus-center / focus-bottom` (z-index: 2)
-5. Overlays: library drawer, settings panel, profile popover (z-index: 10+)
+- Theme colours are CSS variables written by `applyPalette` (`src/lib/themes.ts`); `--ink-2`, `--line`, `--tint` and friends are derived with `color-mix`.
+- `--pad` is the side padding inside sheets, `--gutter` the one of the main screen.
+- The large mini window is the `max-width: 560px` block, the two smaller ones section 16. The shell carries `view-full`, `view-large`, `view-small` or `view-pill`.
+
+**z-index (low → high):** scene 0, header/centre/footer and companion 1, speech bubble 2, remote player 3, `.menu` 10, `.sheet` 20, `.error-toast` 40, `.tooltip` 60
+
+**Performance:** no continuous animations, `backdrop-filter` or large blurs on the main screen; they redraw the window on every frame.
 
 ---
 
-## 8. Window pin mode
+## 8. The mini window
 
-- **What it does:** shrinks window to 360×420 px, pins top-right, always-on-top, removes title bar
-- **State:** `windowPinned: boolean` in `App.tsx`
-- **CSS class:** `is-window-pinned` on `.focus-shell`
-- **Key CSS rules:** `.focus-shell.is-window-pinned .focus-top-right > :not(.window-pin-control)` hides all header buttons except the pin button itself
-- **Pin button:** `.window-pin-btn` / `.window-pin-btn.is-active` — purple glow when pinned
-- **Tauri logic:** `src/lib/window.ts` → `setWindowPinned()` / `restoreWindowPin()`
+- **State:** `windowPinned: boolean` in `App.tsx` (always `true` at start); size, corner, snapping, gap and opacity are `Preferences`
+- **Way down:** `miniLayout()` describes the window → `useMiniWindow` → `applyWindowLayout` → command `set_window_layout` (`null` = full window)
+- **Way back:** event `mini-window` with `lifted` / `landed` and the corner it slid to → `onWindowCue`
+- **Rust** (`src-tauri/src/mini_window.rs`) owns the position: it slides the window into the nearest corner, keeps it topmost, survives a change of screen or taskbar, and remembers everything in `window.json` in the app data folder. The window is created hidden and shown in its corner.
+- **Dragging:** `useWindowDrag` turns a press that moves by 4 px into `drag_window`, so the window can be dragged by anything, buttons included. No `-webkit-app-region`.
+- **Pill:** the window is larger than the pill, because the companion sits on top; `areas` cut the rest out, so clicks fall through.
+- **Right click:** a native menu (`windowMenu.ts`), which may reach outside the window.
+- **Closing** hides the app in the tray; „Zakończ” in the tray or in the menu quits.
+- **Start with Windows:** `autostart.ts`, only in the release build; the switch is in the settings.
 
 ---
 
@@ -235,7 +248,8 @@ Master entry point: **`src/styles.css`** — single vanilla CSS file (~7000 line
 | `npm run tauri dev` | Dev server + Tauri window |
 | `npm run build` | Vite + tsc production build |
 | `npm run typecheck` | `tsc --noEmit` only |
-| `npm test` | Vitest (137 tests, 19 files) |
+| `npm test` | Vitest (298 tests, 47 files) |
+| `cargo test --lib` (in `src-tauri`) | Geometry and memory of the mini window |
 | `npm run release:build` | Full release: icons + Rust + portable .exe |
 
 **Test files live next to the files they test** (`src/lib/gemini.ts` → `src/lib/gemini.test.ts`), except component tests which live in `src/components/*.test.tsx`.
@@ -273,10 +287,22 @@ Set in `.env.local` (never committed). See `.env.example` for the template.
 - Use existing CSS variable/token names for colors
 - Do NOT use Tailwind or CSS modules
 
-### Change the animated background
-- Component: `src/components/player/ThumbnailBackground.tsx`
-- Styles: `src/styles.css` section `THUMBNAIL BACKGROUND`
-- The component receives `thumbnail?: string` and `isPlaying: boolean`
+### Add or change a theme
+- Palette and terrain: `THEMES` in `src/lib/themes.ts` (add the id to `ThemeId` in `src/types.ts`)
+- `themes.test.ts` checks contrast for every theme, including its break version
+- The settings panel lists themes automatically
+
+### Add a panel
+- Component in `src/components/panels/` (default export, uses `Sheet`), lazy import in `FocusPlayer.tsx`
+- Menu entry in `MainMenu`, shortcut in `useKeyboardShortcuts.ts` and `ShortcutsPanel.tsx`
+
+### Add a companion, hat or special day
+- Companion: `CompanionKind` in `src/types.ts`, `COMPANIONS` in `src/lib/companion.ts`, a drawing in `CompanionFigure.tsx`, petting lines in `companionLines.ts`
+- Special day: `occasions.ts` (hat, greeting, snow, fireworks); hats are drawn in `Hat.tsx`
+- Remarks are short, kind and never about work left undone
+
+### Add an icon
+- Copy the paths from Phosphor into `iconShapes.ts` (duotone for places and things, bold for arrows and controls)
 
 ### Modify mini-goal behavior
 - Generation: `src/lib/gemini.ts`

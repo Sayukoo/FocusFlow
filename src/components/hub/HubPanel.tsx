@@ -1,13 +1,11 @@
-import { memo, useState, type ReactElement } from "react";
-import type { FocusAnalyticsStore } from "../../lib/analytics";
+import { memo, useMemo, useState, type DragEvent, type ReactElement } from "react";
 import type { TrackCategory } from "../../lib/gemini";
 import type { MusicProfile } from "../../lib/profiles";
-import type { PlaybackQueue, Track } from "../../types";
-import { Icon } from "../ui/Icon";
-import { KaTeXTooltip } from "../ui/KaTeXTooltip";
+import type { FocusMode, PlaybackQueue, Track } from "../../types";
 import { MusicLibrary } from "../library/MusicLibrary";
-import { ProfilePicker } from "../settings/ProfilePicker";
-import { WeeklyFocusChart } from "./WeeklyFocusChart";
+import { Icon } from "../ui/Icon";
+import { Sheet } from "../ui/Sheet";
+import { ProfileChips } from "./ProfileChips";
 
 interface HubPanelProps {
   open: boolean;
@@ -31,9 +29,7 @@ interface HubPanelProps {
   onPlayQueue: (queue: PlaybackQueue, trackId: string | null) => void;
   onReorderTracks?: (sourceIndex: number, destinationIndex: number) => void;
   onMoveTrackToProfile?: (trackId: string, targetProfileId: string) => void;
-  // Weekly focus statistics
-  analyticsStore?: FocusAnalyticsStore;
-  // Account & profiles
+  // Profiles
   profiles: MusicProfile[];
   activeProfileId: string;
   userAboutMe?: string;
@@ -43,322 +39,206 @@ interface HubPanelProps {
   onUserAboutMeChange?: (userAboutMe: string) => void;
 }
 
-/**
- * Unified hub drawer: music library and account & profiles in one continuous,
- * scrollable panel with Focus / Energizing mode switcher in the header.
- */
-export const HubPanel = memo(function HubPanel({
-  open,
-  onClose,
-  tracks,
-  activeProfileName,
-  currentTrackCategory,
-  currentTrackId,
-  favoriteTrackIds,
-  favoritesOnly,
-  musicDir,
-  busy,
-  onImport,
-  onAddLink,
-  onDropFiles,
-  onOpenFolder,
-  onSelectTrack,
-  onRemoveTrack,
-  onToggleFavorite,
-  onPlayQueue,
-  onReorderTracks,
-  onMoveTrackToProfile,
-  analyticsStore,
-  profiles,
-  activeProfileId,
-  userAboutMe,
-  onSelectProfile,
-  onCreateProfile,
-  onDeleteProfile,
-  onUserAboutMeChange,
-}: HubPanelProps): ReactElement | null {
-  const [isChillDropTarget, setIsChillDropTarget] = useState(false);
-  const [isEnergizingDropTarget, setIsEnergizingDropTarget] = useState(false);
+const TRACK_DRAG_TYPE = "application/x-focusflow-track-id";
 
-  if (!open) return null;
+const CATEGORIES: Array<{
+  theme: FocusMode;
+  fallbackId: string;
+  name: string;
+  tip: string;
+}> = [
+  {
+    theme: "deep",
+    fallbackId: "deep-work",
+    name: "Chillowe",
+    tip: "Lo-fi, ambient, spokojna muzyka",
+  },
+  {
+    theme: "energizing",
+    fallbackId: "energizing",
+    name: "Energetyczne",
+    tip: "Phonk, rave, elektronika",
+  },
+];
 
-  const escapedDir = musicDir.replace(/\\/g, "\\\\");
+/** Library drawer: whose music, then the music itself. */
+export const HubPanel = memo(
+  function HubPanel({
+    open,
+    onClose,
+    tracks,
+    activeProfileName,
+    currentTrackCategory,
+    currentTrackId,
+    favoriteTrackIds,
+    favoritesOnly,
+    musicDir,
+    busy,
+    onImport,
+    onAddLink,
+    onDropFiles,
+    onOpenFolder,
+    onSelectTrack,
+    onRemoveTrack,
+    onToggleFavorite,
+    onPlayQueue,
+    onReorderTracks,
+    onMoveTrackToProfile,
+    profiles,
+    activeProfileId,
+    userAboutMe,
+    onSelectProfile,
+    onCreateProfile,
+    onDeleteProfile,
+    onUserAboutMeChange,
+  }: HubPanelProps): ReactElement {
+    const [dropTarget, setDropTarget] = useState<FocusMode | null>(null);
 
-  const activeProfile = profiles.find(
-    (profile) => profile.id === activeProfileId,
-  );
-  const isCustomProfile = activeProfile?.kind === "custom";
-  const isEnergizing =
-    !isCustomProfile &&
-    (activeProfile?.theme === "energizing" || activeProfileId === "energizing");
+    const customProfiles = useMemo(
+      () => profiles.filter((profile) => profile.kind === "custom"),
+      [profiles],
+    );
+    const activeProfile = profiles.find(
+      (profile) => profile.id === activeProfileId,
+    );
+    const activeCategory: FocusMode | null =
+      activeProfile?.kind === "custom"
+        ? null
+        : activeProfile?.theme === "energizing" ||
+            activeProfileId === "energizing"
+          ? "energizing"
+          : "deep";
 
-  const handleSelectFocus = () => {
-    const target =
-      profiles.find((p) => p.theme === "deep" && p.kind === "builtin") ??
-      profiles.find((p) => p.theme === "deep") ?? { id: "deep-work" };
-    void onSelectProfile(target.id);
-  };
+    const selectCategory = (theme: FocusMode, fallbackId: string) => {
+      const target =
+        profiles.find(
+          (profile) => profile.theme === theme && profile.kind === "builtin",
+        ) ?? profiles.find((profile) => profile.theme === theme);
+      void onSelectProfile(target?.id ?? fallbackId);
+    };
 
-  const handleSelectEnergizing = () => {
-    const target =
-      profiles.find((p) => p.theme === "energizing" && p.kind === "builtin") ??
-      profiles.find((p) => p.theme === "energizing") ?? { id: "energizing" };
-    void onSelectProfile(target.id);
-  };
+    const handleDragOver = (event: DragEvent, theme: FocusMode) => {
+      const { types } = event.dataTransfer;
+      if (!types.includes(TRACK_DRAG_TYPE) && !types.includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      setDropTarget(theme);
+    };
 
-  const handleChillDragOver = (e: React.DragEvent) => {
-    if (
-      e.dataTransfer.types.includes("application/x-focusflow-track-id") ||
-      e.dataTransfer.types.includes("Files")
-    ) {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "move";
-      if (!isChillDropTarget) setIsChillDropTarget(true);
-    }
-  };
+    const handleDrop = (
+      event: DragEvent,
+      theme: FocusMode,
+      fallbackId: string,
+    ) => {
+      event.preventDefault();
+      setDropTarget(null);
+      if (event.dataTransfer.files?.length > 0) {
+        selectCategory(theme, fallbackId);
+        onDropFiles([...event.dataTransfer.files]);
+        return;
+      }
+      const trackId = event.dataTransfer.getData(TRACK_DRAG_TYPE);
+      if (trackId) onMoveTrackToProfile?.(trackId, fallbackId);
+    };
 
-  const handleChillDragLeave = (e: React.DragEvent) => {
-    const related = e.relatedTarget as Node | null;
-    if (related && (e.currentTarget as HTMLElement).contains(related)) return;
-    setIsChillDropTarget(false);
-  };
+    const owner =
+      activeCategory === null
+        ? (activeProfile?.name ?? "Profil")
+        : CATEGORIES.find(({ theme }) => theme === activeCategory)?.name;
 
-  const handleChillDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsChillDropTarget(false);
-
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      handleSelectFocus();
-      onDropFiles(Array.from(e.dataTransfer.files));
-      return;
-    }
-
-    const trackId = e.dataTransfer.getData("application/x-focusflow-track-id");
-    if (trackId && onMoveTrackToProfile) {
-      onMoveTrackToProfile(trackId, "deep-work");
-    }
-  };
-
-  const handleEnergizingDragOver = (e: React.DragEvent) => {
-    if (
-      e.dataTransfer.types.includes("application/x-focusflow-track-id") ||
-      e.dataTransfer.types.includes("Files")
-    ) {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "move";
-      if (!isEnergizingDropTarget) setIsEnergizingDropTarget(true);
-    }
-  };
-
-  const handleEnergizingDragLeave = (e: React.DragEvent) => {
-    const related = e.relatedTarget as Node | null;
-    if (related && (e.currentTarget as HTMLElement).contains(related)) return;
-    setIsEnergizingDropTarget(false);
-  };
-
-  const handleEnergizingDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsEnergizingDropTarget(false);
-
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      handleSelectEnergizing();
-      onDropFiles(Array.from(e.dataTransfer.files));
-      return;
-    }
-
-    const trackId = e.dataTransfer.getData("application/x-focusflow-track-id");
-    if (trackId && onMoveTrackToProfile) {
-      onMoveTrackToProfile(trackId, "energizing");
-    }
-  };
-
-  return (
-    <div
-      className="library-overlay hub-overlay"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Focus hub"
-    >
-      <button
-        className="library-backdrop"
-        aria-label="Close hub"
-        onClick={onClose}
-      />
-      <aside className="library-panel library-manager hub-panel">
-        <header className="hub-header">
-          <div className="hub-brand">
-            <span className="hub-glyph" aria-hidden="true">
-              <Icon name="music-library" size={22} />
-            </span>
-            <div className="hub-brand-copy">
-              <strong className="hub-title">Centrum</strong>
-              <span className="hub-subtitle">
-                FocusFlow ·{" "}
-                {isCustomProfile
-                  ? (activeProfile?.name ?? "Profil")
-                  : isEnergizing
-                    ? "Energetyczne"
-                    : "Chillowe"}
-              </span>
-            </div>
-          </div>
-
-          <div className="hub-actions">
-            <div
-              className="hub-mode-switch"
-              role="radiogroup"
-              aria-label="Kategoria muzyki"
-            >
-              <KaTeXTooltip formula="\text{Kategoria: Chillowe (Lo-Fi, Ambient, Spokojna)}">
-                <button
-                  type="button"
-                  className={`hub-mode-btn hub-mode-btn--focus ${!isEnergizing && !isCustomProfile ? "is-active" : ""} ${isChillDropTarget ? "is-drop-target" : ""}`}
-                  role="radio"
-                  aria-checked={!isEnergizing && !isCustomProfile}
-                  aria-label="Kategoria Chillowe"
-                  onClick={handleSelectFocus}
-                  onDragOver={handleChillDragOver}
-                  onDragEnter={handleChillDragOver}
-                  onDragLeave={handleChillDragLeave}
-                  onDrop={handleChillDrop}
-                >
-                  <Icon name="target" size={15} />
-                  <span>Chillowe</span>
-                </button>
-              </KaTeXTooltip>
-              <KaTeXTooltip formula="\text{Kategoria: Energetyczne (Phonk, Rave, Elektronika)}">
-                <button
-                  type="button"
-                  className={`hub-mode-btn hub-mode-btn--energizing ${isEnergizing ? "is-active" : ""} ${isEnergizingDropTarget ? "is-drop-target" : ""}`}
-                  role="radio"
-                  aria-checked={isEnergizing}
-                  aria-label="Kategoria Energetyczne"
-                  onClick={handleSelectEnergizing}
-                  onDragOver={handleEnergizingDragOver}
-                  onDragEnter={handleEnergizingDragOver}
-                  onDragLeave={handleEnergizingDragLeave}
-                  onDrop={handleEnergizingDrop}
-                >
-                  <Icon name="flame" size={15} />
-                  <span>Energetyczne</span>
-                </button>
-              </KaTeXTooltip>
-            </div>
-            <KaTeXTooltip
-              formula={`\\text{Open in Explorer:}~\\texttt{${escapedDir}}`}
-            >
+    return (
+      <Sheet
+        open={open}
+        onClose={onClose}
+        variant="drawer"
+        className="hub-panel"
+        label="Biblioteka"
+        title={
+          <>
+            <h2>Biblioteka</h2>
+            <span className="sheet-subtitle">{`FocusFlow · ${owner}`}</span>
+          </>
+        }
+        closeLabel="Close hub"
+        actions={
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Open folder in Explorer"
+            data-tip={musicDir ? `Otwórz folder ${musicDir}` : "Otwórz folder"}
+            disabled={busy}
+            onClick={onOpenFolder}
+          >
+            <Icon name="folder-open" size={20} />
+          </button>
+        }
+      >
+        <div className="hub-owners">
+          <div
+            className="segmented"
+            role="radiogroup"
+            aria-label="Kategoria muzyki"
+          >
+            {CATEGORIES.map(({ theme, fallbackId, name, tip }) => (
               <button
+                key={theme}
                 type="button"
-                className="icon-btn hub-folder-btn"
-                aria-label="Open folder in Explorer"
-                disabled={busy}
-                onClick={onOpenFolder}
+                role="radio"
+                className={[
+                  activeCategory === theme ? "is-active" : "",
+                  dropTarget === theme ? "is-drop-target" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+                aria-checked={activeCategory === theme}
+                aria-label={`Kategoria ${name}`}
+                data-tip={tip}
+                onClick={() => selectCategory(theme, fallbackId)}
+                onDragEnter={(event) => handleDragOver(event, theme)}
+                onDragOver={(event) => handleDragOver(event, theme)}
+                onDragLeave={() => setDropTarget(null)}
+                onDrop={(event) => handleDrop(event, theme, fallbackId)}
               >
-                <Icon name="folder-open" size={18} />
+                {name}
               </button>
-            </KaTeXTooltip>
-            <KaTeXTooltip formula="\text{Close}">
-              <button
-                type="button"
-                className="icon-btn hub-close-btn"
-                aria-label="Close hub"
-                onClick={onClose}
-              >
-                <Icon name="close" size={18} />
-              </button>
-            </KaTeXTooltip>
+            ))}
           </div>
-        </header>
-
-        {/* One continuous scrollable body: profiles first (each student gets
-            their own isolated library), then the active profile's music —
-            no tab switching, nothing gets squeezed. */}
-        <div className="hub-body">
-          <section className="hub-section hub-profiles-section" aria-label="Profile">
-            <div className="hub-profiles-header">
-              <span className="hub-profiles-title">Profile</span>
-              <span className="hub-profiles-hint">
-                Każdy profil ma tylko swoją muzykę — wybierz profil ucznia,
-                a potem dodaj utwory powyżej.
-              </span>
-            </div>
-            <ProfilePicker
-              open
-              embedded
-              profiles={profiles}
-              activeProfileId={activeProfileId}
-              onSelect={onSelectProfile}
-              onCreate={onCreateProfile ?? (() => {})}
-              onDelete={onDeleteProfile ?? (() => {})}
-            />
-          </section>
-
-          <div className="hub-section-heading" aria-hidden="true">
-            Muzyka profilu
-          </div>
-
-          <section className="hub-section" aria-label="Muzyka">
-            <MusicLibrary
-              tracks={tracks}
-              activeProfileName={activeProfileName}
-              currentTrackCategory={currentTrackCategory}
-              currentTrackId={currentTrackId}
-              favoriteTrackIds={favoriteTrackIds}
-              favoritesOnly={favoritesOnly}
-              busy={busy}
-              userAboutMe={userAboutMe}
-              onUserAboutMeChange={onUserAboutMeChange}
-              onImport={onImport}
-              onAddLink={onAddLink}
-              onDropFiles={onDropFiles}
-              onSelect={onSelectTrack}
-              onRemove={onRemoveTrack}
-              onToggleFavorite={onToggleFavorite}
-              onPlayQueue={onPlayQueue}
-              onReorderTracks={onReorderTracks}
-              onMoveTrackToProfile={onMoveTrackToProfile}
-            />
-          </section>
-
-          <div className="hub-section-heading" aria-hidden="true">
-            Statystyki tygodnia
-          </div>
-
-          {analyticsStore ? <WeeklyFocusChart store={analyticsStore} /> : null}
+          <ProfileChips
+            profiles={customProfiles}
+            activeProfileId={activeProfileId}
+            onSelect={onSelectProfile}
+            onCreate={onCreateProfile}
+            onDelete={onDeleteProfile}
+          />
         </div>
-      </aside>
-    </div>
-  );
-}, (previous, next) => {
-  if (previous.open !== next.open) return false;
-  if (!previous.open) return true;
-  return (
-    previous.tracks === next.tracks &&
-    previous.activeProfileName === next.activeProfileName &&
-    previous.currentTrackCategory === next.currentTrackCategory &&
-    previous.currentTrackId === next.currentTrackId &&
-    previous.favoriteTrackIds === next.favoriteTrackIds &&
-    previous.favoritesOnly === next.favoritesOnly &&
-    previous.musicDir === next.musicDir &&
-    previous.busy === next.busy &&
-    previous.profiles === next.profiles &&
-    previous.activeProfileId === next.activeProfileId &&
-    previous.userAboutMe === next.userAboutMe &&
-    previous.onClose === next.onClose &&
-    previous.onImport === next.onImport &&
-    previous.onAddLink === next.onAddLink &&
-    previous.onDropFiles === next.onDropFiles &&
-    previous.onOpenFolder === next.onOpenFolder &&
-    previous.onSelectTrack === next.onSelectTrack &&
-    previous.onRemoveTrack === next.onRemoveTrack &&
-    previous.onToggleFavorite === next.onToggleFavorite &&
-    previous.onPlayQueue === next.onPlayQueue &&
-    previous.onReorderTracks === next.onReorderTracks &&
-    previous.onMoveTrackToProfile === next.onMoveTrackToProfile &&
-    previous.analyticsStore === next.analyticsStore &&
-    previous.onSelectProfile === next.onSelectProfile &&
-    previous.onCreateProfile === next.onCreateProfile &&
-    previous.onDeleteProfile === next.onDeleteProfile &&
-    previous.onUserAboutMeChange === next.onUserAboutMeChange
-  );
-});
+
+        <MusicLibrary
+          tracks={tracks}
+          activeProfileName={activeProfileName}
+          currentTrackCategory={currentTrackCategory}
+          currentTrackId={currentTrackId}
+          favoriteTrackIds={favoriteTrackIds}
+          favoritesOnly={favoritesOnly}
+          busy={busy}
+          userAboutMe={userAboutMe}
+          onUserAboutMeChange={onUserAboutMeChange}
+          onImport={onImport}
+          onAddLink={onAddLink}
+          onDropFiles={onDropFiles}
+          onSelect={onSelectTrack}
+          onRemove={onRemoveTrack}
+          onToggleFavorite={onToggleFavorite}
+          onPlayQueue={onPlayQueue}
+          onReorderTracks={onReorderTracks}
+          onMoveTrackToProfile={onMoveTrackToProfile}
+        />
+      </Sheet>
+    );
+  },
+  // PERF: a closed drawer ignores every change except being opened.
+  (previous, next) =>
+    (!previous.open && !next.open) ||
+    (Object.keys(next) as Array<keyof HubPanelProps>).every((key) =>
+      Object.is(previous[key], next[key]),
+    ),
+);

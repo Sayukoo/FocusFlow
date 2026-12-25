@@ -1,123 +1,87 @@
-import { memo, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { memo, type ReactElement } from "react";
 import { Icon } from "../ui/Icon";
-import { KaTeXTooltip } from "../ui/KaTeXTooltip";
+import { VolumeSlider } from "./VolumeSlider";
 
 interface HeaderControlsProps {
   windowPinned: boolean;
-  windowPinAvailable?: boolean;
   volume?: number;
   onVolume?: (volume: number) => void;
   onSetWindowPinned: (pinned: boolean) => void | Promise<void>;
+  onShrink?: () => void;
   onOpenHub: () => void;
-  onOpenTimerSettings?: () => void;
   onOpenMobileMenu?: () => void;
   mobileMenuOpen?: boolean;
-  leading?: ReactNode;
 }
 
-// PERF: memo — parent re-renders every timer tick; header is static between ticks.
 export const HeaderControls = memo(function HeaderControls({
   windowPinned,
-  windowPinAvailable = true,
   volume = 1,
   onVolume,
   onSetWindowPinned,
+  onShrink,
   onOpenHub,
-  onOpenTimerSettings,
   onOpenMobileMenu,
   mobileMenuOpen = false,
-  leading,
 }: HeaderControlsProps): ReactElement {
-  const volumePct = Math.round(volume * 100);
-
   return (
     <div className="focus-top-right">
-      {leading}
-      {windowPinned && (
-        <div className="header-volume-wrapper volume-pin-control">
-          <KaTeXTooltip formula={`\\text{Głośność: ${volumePct}\\%}`}>
-            <div className="volume header-volume-inline" aria-label="Volume strip">
-              <Icon name="volume" size={18} />
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={volume}
-                style={{ "--vol": `${volumePct}%` } as CSSProperties}
-                aria-label="Volume slider"
-                onChange={(e) => onVolume?.(Number(e.target.value))}
-              />
-            </div>
-          </KaTeXTooltip>
-        </div>
-      )}
-
-      <KaTeXTooltip
-        wrapperClassName="window-pin-control"
-        formula={
-          windowPinned ? "\\text{Odpinij okno (unpin)}" : "\\text{Przypnij okno (pin)}"
-        }
-      >
+      {windowPinned && onVolume ? (
+        <VolumeSlider
+          className="volume--compact"
+          label="Volume slider"
+          volume={volume}
+          onVolume={onVolume}
+        />
+      ) : null}
+      {windowPinned ? null : (
         <button
           type="button"
-          className={
-            windowPinned
-              ? "icon-btn ghost window-pin-btn is-active"
-              : "icon-btn ghost window-pin-btn"
-          }
-          aria-label={
-            windowPinned
-              ? "Unpin window from top right"
-              : "Pin window to top right"
-          }
-          aria-pressed={windowPinned}
-          onClick={() => void onSetWindowPinned(!windowPinned)}
-          disabled={!windowPinAvailable}
-          title={windowPinAvailable ? undefined : "Pin available in desktop app"}
-        >
-          <Icon name="pin" size={18} />
-        </button>
-      </KaTeXTooltip>
-
-      <KaTeXTooltip formula="\text{Timer}">
-        <button
-          type="button"
-          className="icon-btn ghost timer-header-btn"
-          aria-label="Open timer settings"
-          onClick={onOpenTimerSettings}
-        >
-          <Icon name="stopwatch" size={18} />
-        </button>
-      </KaTeXTooltip>
-
-      <KaTeXTooltip formula="\text{Centrum: muzyka · profile · biblioteka}">
-        <button
-          type="button"
-          className="icon-btn ghost hub-open-btn"
+          className="icon-btn"
           aria-label="Open hub — music, profiles and library"
-          onClick={() => onOpenHub()}
+          data-tip="Biblioteka"
+          data-tip-key="L"
+          onClick={onOpenHub}
         >
-          <Icon name="library" size={18} />
+          <Icon name="library" />
         </button>
-      </KaTeXTooltip>
-
-      {onOpenMobileMenu && (
-        <KaTeXTooltip wrapperClassName="menu-pin-control" formula="\text{Navigation menu}">
-          <button
-            type="button"
-            className="mobile-menu-trigger"
-            aria-label="Open menu"
-            aria-haspopup="dialog"
-            aria-controls="mobile-menu"
-            aria-expanded={mobileMenuOpen}
-            onClick={onOpenMobileMenu}
-          >
-            <Icon name="menu" size={19} />
-          </button>
-        </KaTeXTooltip>
       )}
+      {windowPinned && onShrink ? (
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Zmniejsz okienko"
+          data-tip="Zmniejsz"
+          data-tip-key="Z"
+          onClick={onShrink}
+        >
+          <Icon name="smaller" size={16} />
+        </button>
+      ) : null}
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label={
+          windowPinned ? "Unpin window from top right" : "Pin window to top right"
+        }
+        data-tip={windowPinned ? "Pełne okno" : "Małe okienko w rogu"}
+        data-tip-key="W"
+        onClick={() => void onSetWindowPinned(!windowPinned)}
+      >
+        <Icon name={windowPinned ? "full-window" : "mini-window"} />
+      </button>
+      {onOpenMobileMenu ? (
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Open menu"
+          aria-haspopup="dialog"
+          aria-expanded={mobileMenuOpen}
+          data-tip="Menu"
+          onClick={onOpenMobileMenu}
+        >
+          <Icon name="menu" />
+        </button>
+      ) : null}
     </div>
   );
 });
-

@@ -6,8 +6,16 @@ interface KeyboardShortcutsOptions {
   onPrevious?: () => void;
   onToggleLibrary?: () => void;
   onToggleTimer?: () => void;
-  onToggleProfile?: () => void;
+  onToggleStats?: () => void;
+  onToggleAmbient?: () => void;
+  onToggleThoughts?: () => void;
+  onToggleSettings?: () => void;
   onToggleShortcuts?: () => void;
+  onToggleCompanion?: () => void;
+  /** Full window or mini window. */
+  onToggleWindow?: () => void;
+  onCycleSize?: () => void;
+  onNextCorner?: () => void;
   onSpeedUp?: () => void;
   onSpeedDown?: () => void;
   onToggleShuffle?: () => void;
@@ -15,146 +23,104 @@ interface KeyboardShortcutsOptions {
   disabled?: boolean;
 }
 
+type ShortcutName = Exclude<keyof KeyboardShortcutsOptions, "disabled" | "onEscape">;
+
+const SHORTCUTS: Record<string, ShortcutName> = {
+  " ": "onTogglePlay",
+  n: "onNext",
+  arrowright: "onNext",
+  p: "onPrevious",
+  arrowleft: "onPrevious",
+  l: "onToggleLibrary",
+  t: "onToggleTimer",
+  s: "onToggleStats",
+  a: "onToggleAmbient",
+  m: "onToggleThoughts",
+  ",": "onToggleSettings",
+  "?": "onToggleShortcuts",
+  k: "onToggleCompanion",
+  w: "onToggleWindow",
+  z: "onCycleSize",
+  c: "onNextCorner",
+  "]": "onSpeedUp",
+  "[": "onSpeedDown",
+  r: "onToggleShuffle",
+};
+
+function isTyping(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable || target.matches("input, textarea, select"))
+  );
+}
+
 export function useKeyboardShortcuts({
-  onTogglePlay,
-  onNext,
-  onPrevious,
-  onToggleLibrary,
-  onToggleTimer,
-  onToggleProfile,
-  onToggleShortcuts,
-  onSpeedUp,
-  onSpeedDown,
-  onToggleShuffle,
-  onEscape,
   disabled = false,
+  ...handlers
 }: KeyboardShortcutsOptions): void {
-  // PERF: handlers get fresh identities on every parent render (the timer
-  // re-renders once per second). Keeping them in a ref lets the keydown
-  // listener subscribe exactly once instead of churning every tick.
-  const handlersRef = useRef({
-    onTogglePlay,
-    onNext,
-    onPrevious,
-    onToggleLibrary,
-    onToggleTimer,
-    onToggleProfile,
-    onToggleShortcuts,
-    onSpeedUp,
-    onSpeedDown,
-    onToggleShuffle,
-    onEscape,
-  });
-  handlersRef.current = {
-    onTogglePlay,
-    onNext,
-    onPrevious,
-    onToggleLibrary,
-    onToggleTimer,
-    onToggleProfile,
-    onToggleShortcuts,
-    onSpeedUp,
-    onSpeedDown,
-    onToggleShuffle,
-    onEscape,
-  };
+  // PERF: a ref keeps the listener subscribed once although the handlers get
+  // new identities on every render.
+  const handlersRef = useRef(handlers);
+  handlersRef.current = handlers;
 
   useEffect(() => {
     if (disabled) return;
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      const {
-        onTogglePlay,
-        onNext,
-        onPrevious,
-        onToggleLibrary,
-        onToggleTimer,
-        onToggleProfile,
-        onToggleShortcuts,
-        onSpeedUp,
-        onSpeedDown,
-        onToggleShuffle,
-        onEscape,
-      } = handlersRef.current;
-      const target = event.target as HTMLElement | null;
-      const isInput =
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable);
+    // Whether focus was last moved with Tab (as opposed to a click).
+    let tabbing = false;
+    const handlePointerDown = () => {
+      tabbing = false;
+    };
 
-      // Handle Escape anywhere
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Tab") tabbing = true;
+      // A field or panel that already used this key press owns it.
+      if (event.defaultPrevented) return;
+
       if (event.key === "Escape") {
-        if (onEscape) {
-          event.preventDefault();
-          onEscape();
+        if (!handlersRef.current.onEscape) return;
+        event.preventDefault();
+        handlersRef.current.onEscape();
+        return;
+      }
+
+      // Leave system and browser combinations (Ctrl+R, Ctrl+P…) alone.
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (isTyping(event.target)) return;
+
+      const name = SHORTCUTS[event.key.toLowerCase()];
+      const handler = name ? handlersRef.current[name] : undefined;
+      if (!handler) return;
+
+      const target = event.target;
+      if (target instanceof Element) {
+        // Space activates a control reached with Tab or inside a panel. After
+        // a mouse click it stays what it is everywhere else: play/pause.
+        if (
+          event.key === " " &&
+          target.closest("button, a") &&
+          (tabbing || target.closest("[role=dialog]"))
+        ) {
+          return;
+        }
+        // Arrows move between tabs and radio buttons.
+        if (
+          event.key.startsWith("Arrow") &&
+          target.closest("[role=tablist], [role=radiogroup], [role=dialog]")
+        ) {
           return;
         }
       }
 
-      // Handle Ctrl/Cmd + M anywhere for AI breakdown shortcut
-      if ((event.ctrlKey || event.metaKey) && (event.key === "m" || event.key === "M")) {
-        // Can be handled by specific components or registered
-        return;
-      }
-
-      // Ignore standard hotkeys if user is actively typing in an input
-      if (isInput) return;
-
-      if (event.key === " " || event.code === "Space") {
-        if (onTogglePlay) {
-          event.preventDefault();
-          onTogglePlay();
-        }
-      } else if (event.key === "?" || (event.shiftKey && event.key === "/")) {
-        if (onToggleShortcuts) {
-          event.preventDefault();
-          onToggleShortcuts();
-        }
-      } else if (event.key === "l" || event.key === "L") {
-        if (onToggleLibrary) {
-          event.preventDefault();
-          onToggleLibrary();
-        }
-      } else if (event.key === "t" || event.key === "T") {
-        if (onToggleTimer) {
-          event.preventDefault();
-          onToggleTimer();
-        }
-      } else if (event.key === "s" || event.key === "S") {
-        if (onToggleProfile) {
-          event.preventDefault();
-          onToggleProfile();
-        }
-      } else if (event.key === "n" || event.key === "N" || event.key === "ArrowRight") {
-        if (onNext && !event.shiftKey && !event.ctrlKey) {
-          event.preventDefault();
-          onNext();
-        }
-      } else if (event.key === "p" || event.key === "P" || event.key === "ArrowLeft") {
-        if (onPrevious && !event.shiftKey && !event.ctrlKey) {
-          event.preventDefault();
-          onPrevious();
-        }
-      } else if (event.key === "r" || event.key === "R") {
-        if (onToggleShuffle && !event.ctrlKey && !event.metaKey) {
-          event.preventDefault();
-          onToggleShuffle();
-        }
-      } else if (event.key === "]") {
-        if (onSpeedUp) {
-          event.preventDefault();
-          onSpeedUp();
-        }
-      } else if (event.key === "[") {
-        if (onSpeedDown) {
-          event.preventDefault();
-          onSpeedDown();
-        }
-      }
+      event.preventDefault();
+      handler();
     };
 
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("pointerdown", handlePointerDown, { passive: true });
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("pointerdown", handlePointerDown);
+    };
   }, [disabled]);
 }

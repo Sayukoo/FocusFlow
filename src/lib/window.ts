@@ -1,174 +1,91 @@
+import type { WindowCorner } from "../types";
 import { isTauriRuntime } from "./audio";
+import type { MiniLayout } from "./miniWindow";
 
-const WINDOW_PIN_KEY = "focusflow.window-pin";
-const WINDOW_RESTORE_KEY = "focusflow.window-restore";
-const MINI_WINDOW_WIDTH = 360;
-const MINI_WINDOW_HEIGHT = 420;
+/**
+ * The native window. Placing it, keeping it on top and sliding it into a
+ * corner is done in Rust (src-tauri/src/mini_window.rs); this is the thin
+ * layer that asks for it. In a browser every call does nothing.
+ */
 
-interface RestorableWindowState {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
+async function invokeNative(
+  command: string,
+  args?: Record<string, unknown>,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke(command, args);
 }
 
-export async function setWindowPinned(pinned: boolean): Promise<void> {
-  if (isTauriRuntime()) {
-    await applyNativeWindowState(pinned);
-  }
-  try {
-    localStorage.setItem(WINDOW_PIN_KEY, String(pinned));
-    if (!pinned) {
-      localStorage.removeItem(WINDOW_RESTORE_KEY);
-    }
-  } catch {
-    // Private mode — native state already applied.
-  }
+/** Shrinks the window to a mini layout; `null` brings the full window back. */
+export function applyWindowLayout(mini: MiniLayout | null): Promise<void> {
+  return invokeNative("set_window_layout", { mini });
 }
 
-export async function restoreWindowPin(): Promise<boolean> {
-  // Pin automatically on startup as requested by user
-  if (isTauriRuntime()) {
-    try {
-      await applyNativeWindowState(true);
-      try {
-        localStorage.setItem(WINDOW_PIN_KEY, "true");
-      } catch {
-        // Ignore localStorage error in private mode
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  return true;
+/** Hands the pointer over to Windows, which moves the window until release. */
+export function startWindowDrag(): void {
+  void invokeNative("drag_window").catch(() => {});
 }
 
-async function applyNativeWindowState(pinned: boolean): Promise<void> {
-  const [
-    { currentMonitor, getCurrentWindow },
-    { LogicalSize, PhysicalPosition, PhysicalSize },
-  ] = await Promise.all([
-    import("@tauri-apps/api/window"),
-    import("@tauri-apps/api/dpi"),
-  ]);
-  const appWindow = getCurrentWindow();
+export function hideWindow(): void {
+  void invokeNative("hide_window").catch(() => {});
+}
 
-  if (!pinned) {
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("set_window_pinned", { pinned: false });
-    } catch {
-      // Ignore if native command unavailable
-    }
-    await appWindow.setAlwaysOnTop(false);
-    await appWindow.setDecorations(true);
-    await appWindow.setResizable(true);
-    await appWindow.setShadow(true);
-    const restoreState = readRestoreWindowState();
-    if (!restoreState) return;
+export function quitApp(): void {
+  void invokeNative("quit_app").catch(() => {});
+}
 
-    await appWindow.setSize(
-      new PhysicalSize(restoreState.width, restoreState.height),
+export type WindowCue =
+  | { kind: "lifted" }
+  /** `corner` is null when the window may stay anywhere. */
+  | { kind: "landed"; corner: WindowCorner | null };
+
+/** Reports the window being picked up and put down again. */
+export function onWindowCue(listener: (cue: WindowCue) => void): () => void {
+  if (!isTauriRuntime()) return () => {};
+  let stop: (() => void) | undefined;
+  let cancelled = false;
+  void (async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    const unlisten = await listen<WindowCue>("mini-window", ({ payload }) =>
+      listener(payload),
     );
-    await appWindow.setPosition(
-      new PhysicalPosition(restoreState.x, restoreState.y),
-    );
-    await appWindow.setAlwaysOnTop(false);
-    return;
-  }
-
-  if (!readRestoreWindowState()) {
-    const [windowSize, windowPosition] = await Promise.all([
-      appWindow.outerSize(),
-      appWindow.outerPosition(),
-    ]);
-    // Guard double-click TOCTOU: only snapshot if the current window is
-    // clearly larger than the mini window (otherwise we'd persist the mini
-    // size and unpin would restore a tiny window).
-    if (
-      windowSize.width > MINI_WINDOW_WIDTH + 40 ||
-      windowSize.height > MINI_WINDOW_HEIGHT + 40
-    ) {
-      writeRestoreWindowState({
-        x: windowPosition.x,
-        y: windowPosition.y,
-        width: windowSize.width,
-        height: windowSize.height,
-      });
-    } else {
-      writeRestoreWindowState({
-        x: 100,
-        y: 100,
-        width: 1120,
-        height: 760,
-      });
-    }
-  }
-
-  await appWindow.setDecorations(false);
-  await appWindow.setResizable(false);
-  await appWindow.setShadow(false);
-  await appWindow.setSize(new LogicalSize(MINI_WINDOW_WIDTH, MINI_WINDOW_HEIGHT));
-
-  const [monitor, windowSize] = await Promise.all([
-    currentMonitor(),
-    appWindow.outerSize(),
-  ]);
-  if (monitor) {
-    const margin = 0;
-    const x =
-      monitor.workArea.position.x +
-      monitor.workArea.size.width -
-      windowSize.width -
-      margin;
-    const y = monitor.workArea.position.y + margin;
-    await appWindow.setPosition(new PhysicalPosition(x, y));
-  }
-
-  await appWindow.setAlwaysOnTop(true);
-  try {
-    const { invoke } = await import("@tauri-apps/api/core");
-    await invoke("set_window_pinned", { pinned: true });
-  } catch {
-    // Ignore if native command unavailable
-  }
+    if (cancelled) unlisten();
+    else stop = unlisten;
+  })();
+  return () => {
+    cancelled = true;
+    stop?.();
+  };
 }
 
-function readRestoreWindowState(): RestorableWindowState | null {
-  try {
-    const raw = localStorage.getItem(WINDOW_RESTORE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<RestorableWindowState>;
-    if (
-      typeof parsed.x !== "number" ||
-      !Number.isFinite(parsed.x) ||
-      typeof parsed.y !== "number" ||
-      !Number.isFinite(parsed.y) ||
-      typeof parsed.width !== "number" ||
-      !Number.isFinite(parsed.width) ||
-      parsed.width <= 0 ||
-      typeof parsed.height !== "number" ||
-      !Number.isFinite(parsed.height) ||
-      parsed.height <= 0
-    ) {
-      return null;
-    }
-    return {
-      x: parsed.x,
-      y: parsed.y,
-      width: parsed.width,
-      height: parsed.height,
-    };
-  } catch {
-    return null;
-  }
-}
+export type WindowMenuEntry =
+  | "separator"
+  | { label: string; checked?: boolean; onSelect: () => void }
+  | { label: string; items: WindowMenuEntry[] };
 
-function writeRestoreWindowState(state: RestorableWindowState): void {
-  try {
-    localStorage.setItem(WINDOW_RESTORE_KEY, JSON.stringify(state));
-  } catch {
-    // Private mode — restore simply won't survive reload.
-  }
+let openMenu: { close: () => Promise<void> } | null = null;
+
+/** A system menu at the pointer; unlike HTML it may reach outside the window. */
+export async function popupWindowMenu(entries: WindowMenuEntry[]): Promise<void> {
+  const { Menu } = await import("@tauri-apps/api/menu");
+  type Item = NonNullable<
+    NonNullable<Parameters<typeof Menu.new>[0]>["items"]
+  >[number];
+  const toItem = (entry: WindowMenuEntry): Item => {
+    if (entry === "separator") return { item: "Separator" };
+    if ("items" in entry) {
+      return { text: entry.label, items: entry.items.map(toItem) } as Item;
+    }
+    const action = () => entry.onSelect();
+    return entry.checked === undefined
+      ? { text: entry.label, action }
+      : { text: entry.label, checked: entry.checked, action };
+  };
+  const menu = await Menu.new({ items: entries.map(toItem) });
+  // A chosen entry reports back after the menu is gone, so the native menu is
+  // released only when the next one takes its place.
+  void openMenu?.close().catch(() => {});
+  openMenu = menu;
+  await menu.popup();
 }

@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
+import { createSignal } from "../../lib/signal";
 import { DEFAULT_TIMER_SETTINGS, type Track } from "../../types";
 import { FocusPlayer } from "./FocusPlayer";
 
@@ -44,16 +45,15 @@ function createProps(): ComponentProps<typeof FocusPlayer> {
     currentTrackId: track.id,
     isPlaying: false,
     volume: 0.72,
-    progress: 0,
-    duration: 0,
-    timerLabel: "0:00",
+    progress: createSignal(0),
+    duration: createSignal(0),
+    elapsed: createSignal(0),
     mode: "deep",
     timerSettings: DEFAULT_TIMER_SETTINGS,
     timerSettingsOpen: false,
     hubOpen: false,
     busy: false,
     error: null,
-    browserMode: true,
     windowPinned: false,
     onOpenHub: vi.fn(),
     onCloseHub: vi.fn(),
@@ -73,7 +73,6 @@ function createProps(): ComponentProps<typeof FocusPlayer> {
     onOpenFolder: vi.fn(),
     onSelectTrack: vi.fn(),
     onRemoveTrack: vi.fn(),
-    onSetFavoritesOnly: vi.fn(),
     onTogglePlay: vi.fn(),
     onNext: vi.fn(),
     onPrevious: vi.fn(),
@@ -84,6 +83,8 @@ function createProps(): ComponentProps<typeof FocusPlayer> {
     onOpenTimerSettings: vi.fn(),
     onCloseTimerSettings: vi.fn(),
     onChangeTimerSettings: vi.fn(),
+    onRestartPhase: vi.fn(),
+    onSkipPhase: vi.fn(),
     onClearError: vi.fn(),
     onSetWindowPinned: vi.fn(),
   };
@@ -105,7 +106,7 @@ describe("FocusPlayer AI category chip", () => {
     const button = await screen.findByRole("button", {
       name: "Set up Gemini to categorize this track",
     });
-    expect(button).toHaveTextContent("AI setup");
+    expect(button).toHaveAttribute("data-tip");
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -134,12 +135,10 @@ describe("FocusPlayer AI category chip", () => {
     const retryButton = await screen.findByRole("button", {
       name: "Retry AI category",
     });
-    expect(retryButton).toHaveTextContent("Retry AI");
-
     fireEvent.click(retryButton);
     expect(
       await screen.findByRole("button", { name: "Classifying track" }),
-    ).toHaveTextContent("Classifying…");
+    ).toBeDisabled();
 
     await waitFor(() => {
       expect(screen.getByText("AMBIENT")).toBeVisible();
@@ -189,7 +188,7 @@ describe("FocusPlayer AI category chip", () => {
     ).not.toBeInTheDocument();
     expect(document.querySelector(".focus-mini-goals--desktop")).not.toBeNull();
 
-    const timer = screen.getByText("0:00", { selector: ".timer-display" });
+    const timer = screen.getByText("25:00", { selector: ".timer-display" });
     const goal = screen.getByRole("button", {
       name: `Główne zadanie: ${timerSettings.goal}. Kliknij, aby edytować`,
     });
@@ -230,7 +229,7 @@ describe("FocusPlayer AI category chip", () => {
       />,
     );
 
-    const timer = screen.getByText("0:00", { selector: ".timer-display" });
+    const timer = screen.getByText("25:00", { selector: ".timer-display" });
     for (let tap = 0; tap < 15; tap += 1) {
       fireEvent.click(timer);
     }
@@ -267,7 +266,6 @@ describe("FocusPlayer AI category chip", () => {
     render(
       <FocusPlayer
         {...createProps()}
-        browserMode={false}
         windowPinned
         timerSettings={timerSettings}
         onSetWindowPinned={onSetWindowPinned}
@@ -291,5 +289,132 @@ describe("FocusPlayer AI category chip", () => {
 
     fireEvent.click(unpinButton);
     expect(onSetWindowPinned).toHaveBeenCalledWith(false);
+  });
+
+  it("follows the elapsed signal through work and break", () => {
+    const props = createProps();
+    const elapsed = createSignal(0);
+    render(
+      <FocusPlayer
+        {...props}
+        elapsed={elapsed}
+        timerSettings={{
+          ...DEFAULT_TIMER_SETTINGS,
+          kind: "intervals",
+          workDurationMinutes: 25,
+          breakDurationMinutes: 5,
+          goal: "Finish the outline",
+        }}
+      />,
+    );
+
+    expect(screen.getByRole("timer")).toHaveTextContent("25:00");
+    expect(screen.getByText("Skupienie · runda 1")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Zacznij ten etap od nowa" }),
+    ).toBeDisabled();
+
+    act(() => elapsed.set(61));
+    expect(screen.getByRole("timer")).toHaveTextContent("23:59");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Zacznij ten etap od nowa" }),
+    );
+    expect(props.onRestartPhase).toHaveBeenCalledOnce();
+
+    act(() => elapsed.set(25 * 60));
+    expect(screen.getByRole("timer")).toHaveTextContent("05:00");
+    expect(screen.getByText("Przerwa · runda 1")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Zakończ przerwę" }));
+    expect(props.onSkipPhase).toHaveBeenCalledOnce();
+  });
+
+  it("creates a goal inline and drops the draft on Escape", () => {
+    const onChangeTimerSettings = vi.fn();
+    render(
+      <FocusPlayer
+        {...createProps()}
+        onChangeTimerSettings={onChangeTimerSettings}
+      />,
+    );
+    const input = screen.getByRole("textbox", { name: "Stwórz główne zadanie" });
+
+    input.focus();
+    fireEvent.change(input, { target: { value: "Nieważne" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(input).toHaveValue("");
+    expect(onChangeTimerSettings).not.toHaveBeenCalled();
+
+    input.focus();
+    fireEvent.change(input, { target: { value: "  Napisać wstęp  " } });
+    fireEvent.submit(input.closest("form")!);
+    expect(onChangeTimerSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ goal: "Napisać wstęp" }),
+    );
+  });
+
+  it("opens panels with their shortcuts, one at a time", async () => {
+    render(<FocusPlayer {...createProps()} />);
+
+    fireEvent.keyDown(document.body, { key: "s" });
+    const stats = await screen.findByRole("dialog", {
+      name: "Statystyki skupienia",
+    });
+    fireEvent.keyDown(stats, { key: "Escape" });
+    await waitFor(() => expect(stats).not.toBeInTheDocument());
+
+    fireEvent.keyDown(document.body, { key: "," });
+    expect(
+      await screen.findByRole("dialog", { name: "Ustawienia" }),
+    ).toBeVisible();
+  });
+});
+
+describe("FocusPlayer in the mini window", () => {
+  afterEach(() => localStorage.clear());
+
+  const size = () =>
+    ["large", "small", "pill"].find((name) =>
+      document.querySelector(`.focus-shell.view-${name}`),
+    );
+  const saved = () =>
+    JSON.parse(localStorage.getItem("focusflow.preferences") ?? "{}");
+
+  it("goes through its sizes and remembers the last one", async () => {
+    render(<FocusPlayer {...createProps()} windowPinned />);
+    await waitFor(() => expect(size()).toBe("large"));
+    fireEvent.keyDown(document.body, { key: "z" });
+    await waitFor(() => expect(size()).toBe("small"));
+    fireEvent.click(screen.getByRole("button", { name: "Zmniejsz okienko" }));
+    await waitFor(() => expect(size()).toBe("pill"));
+    expect(saved().miniSize).toBe("pill");
+    fireEvent.click(screen.getByRole("button", { name: "Powiększ okienko" }));
+    await waitFor(() => expect(size()).toBe("small"));
+  });
+
+  it("grows for a panel and shrinks back when it closes", async () => {
+    localStorage.setItem(
+      "focusflow.preferences",
+      JSON.stringify({ miniSize: "pill" }),
+    );
+    render(<FocusPlayer {...createProps()} windowPinned />);
+    await waitFor(() => expect(size()).toBe("pill"));
+
+    fireEvent.keyDown(document.body, { key: "s" });
+    const stats = await screen.findByRole("dialog", {
+      name: "Statystyki skupienia",
+    });
+    expect(size()).toBe("large");
+    expect(saved().miniSize).toBe("pill");
+
+    fireEvent.keyDown(stats, { key: "Escape" });
+    await waitFor(() => expect(size()).toBe("pill"));
+  });
+
+  it("walks through the corners", async () => {
+    render(<FocusPlayer {...createProps()} windowPinned />);
+    for (const corner of ["bottom-right", "bottom-left", "top-left", "top-right"]) {
+      fireEvent.keyDown(document.body, { key: "c" });
+      await waitFor(() => expect(saved().miniCorner).toBe(corner));
+    }
   });
 });

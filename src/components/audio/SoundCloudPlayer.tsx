@@ -11,6 +11,8 @@ interface SoundCloudPlayerProps {
   onPlaying: (playing: boolean) => void;
   onEnded: () => void;
   onError: (message: string) => void;
+  /** The provider's script did not load; RemotePlayer decides what to do. */
+  onLoadError: (message: string) => void;
   onTrackChange?: (info: RemoteTrackInfo) => void;
 }
 
@@ -57,6 +59,7 @@ export function SoundCloudPlayer({
   onPlaying,
   onEnded,
   onError,
+  onLoadError,
 }: SoundCloudPlayerProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const widgetRef = useRef<SoundCloudWidget | null>(null);
@@ -66,6 +69,7 @@ export function SoundCloudPlayer({
     onDuration,
     onEnded,
     onError,
+    onLoadError,
     onPlaying,
     onTime,
   });
@@ -75,6 +79,7 @@ export function SoundCloudPlayer({
     onDuration,
     onEnded,
     onError,
+    onLoadError,
     onPlaying,
     onTime,
   };
@@ -137,7 +142,7 @@ export function SoundCloudPlayer({
       })
       .catch((error: unknown) => {
         if (disposed) return;
-        callbacksRef.current.onError(
+        callbacksRef.current.onLoadError(
           error instanceof Error ? error.message : String(error),
         );
       });
@@ -213,9 +218,16 @@ function loadSoundCloudApi(): Promise<SoundCloudApi> {
     script.src = "https://w.soundcloud.com/player/api.js";
     script.async = true;
     script.onload = checkReady;
-    script.onerror = () =>
-      reject(new Error("Could not load the SoundCloud player."));
+    script.onerror = () => {
+      script.remove();
+      reject(new Error("Nie udało się załadować odtwarzacza SoundCloud."));
+    };
     document.head.appendChild(script);
+  });
+
+  // The next attempt must start from scratch.
+  soundCloudApiPromise.catch(() => {
+    soundCloudApiPromise = null;
   });
 
   return soundCloudApiPromise;

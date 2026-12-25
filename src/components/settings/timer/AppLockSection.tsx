@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { TimerSettings } from "../../../types";
 import { listRunningApps, type RunningApp } from "../../../lib/appLock";
-import { KaTeXTooltip } from "../../ui/KaTeXTooltip";
 import { Icon } from "../../ui/Icon";
 
 interface AppLockSectionProps {
@@ -52,9 +51,11 @@ export function AppLockSection({ settings, onChange }: AppLockSectionProps) {
 
   return (
     <div className="app-lock-section">
-      <KaTeXTooltip formula="\text{Minimize other apps while focusing}">
-        <label className="timer-toggle-row app-lock-toggle-row">
-          <span>🔒 Block other apps</span>
+        <label
+          className="timer-toggle-row app-lock-toggle-row"
+          data-tip="Minimalizuje inne aplikacje w czasie skupienia"
+        >
+          <span>Block other apps</span>
           <input
             type="checkbox"
             checked={settings.appLockEnabled}
@@ -65,7 +66,6 @@ export function AppLockSection({ settings, onChange }: AppLockSectionProps) {
             <span />
           </span>
         </label>
-      </KaTeXTooltip>
 
       {settings.appLockEnabled ? (
         <div className="app-lock-picker">

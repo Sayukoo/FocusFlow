@@ -111,6 +111,102 @@ export const DEFAULT_TIMER_SETTINGS: TimerSettings = {
   allowedApps: [],
 };
 
+export type ThemeId =
+  | "dusk"
+  | "forest"
+  | "fjord"
+  | "morning"
+  | "night"
+  | "cover";
+
+/** "auto" picks a theme from the local time of day. */
+export type ThemeChoice = ThemeId | "auto";
+
+/** The always-on-top window comes in three sizes. */
+export type MiniSize = "large" | "small" | "pill";
+
+export type WindowCorner =
+  | "top-left"
+  | "top-right"
+  | "bottom-right"
+  | "bottom-left";
+
+export type CompanionKind = "cat" | "fox" | "owl" | "capybara" | "bunny";
+
+export type HatKind =
+  | "beanie"
+  | "crown"
+  | "nightcap"
+  | "santa"
+  | "party"
+  | "witch"
+  | "hearts"
+  | "flower"
+  | "bunny-ears"
+  | "doughnut";
+
+export type CompanionOutfit =
+  | "none"
+  | "scarf"
+  | "glasses"
+  | "bow"
+  | "beanie"
+  | "crown";
+
+export interface Preferences {
+  theme: ThemeChoice;
+  /** Lets the mist drift while the clock runs. */
+  backgroundMotion: boolean;
+  /** Fade everything except the timer after a period without input. */
+  dimWhenIdle: boolean;
+  /** Pause ambient sounds together with the music. */
+  ambientFollowsMusic: boolean;
+
+  miniSize: MiniSize;
+  miniCorner: WindowCorner;
+  /** Slide to the nearest corner when the window is dropped. */
+  miniSnap: boolean;
+  /** Leave a gap between the mini window and the edges of the screen. */
+  miniGap: boolean;
+  /** Opacity of the mini window while the pointer is elsewhere, 0.3–1. */
+  miniOpacity: number;
+  /** Start together with Windows. */
+  autostart: boolean;
+
+  companion: CompanionKind | "none";
+  companionName: string;
+  companionOutfit: CompanionOutfit;
+  /** Short remarks in a speech bubble. */
+  companionTalks: boolean;
+  /** Hats, snow and other surprises on special days. */
+  seasonal: boolean;
+}
+
+export type AmbientSoundId =
+  | "rain"
+  | "waves"
+  | "wind"
+  | "fire"
+  | "brown"
+  | "purr";
+
+/** Volume 0–1 per ambient sound; 0 means off. */
+export type AmbientLevels = Record<AmbientSoundId, number>;
+
+/** A distracting thought parked for later. */
+export interface ParkedThought {
+  id: string;
+  text: string;
+  createdAt: number;
+}
+
+export interface FocusAnalyticsSummary {
+  todaySummary: string;
+  streakDays: number;
+  todaySeconds: number;
+  todaySessions: number;
+}
+
 export const PLAYBACK_RATES = [1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.75, 2.0] as const;
 export type PlaybackRate = (typeof PLAYBACK_RATES)[number];
 

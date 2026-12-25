@@ -9,18 +9,15 @@ import {
 import { Icon } from "../ui/Icon";
 
 interface GeminiApiKeySectionProps {
-  compact?: boolean;
   className?: string;
   onKeyChange?: (newKey: string) => void;
 }
 
 /**
- * Ultra-minimalny klucz Gemini API — domyślnie zwinięty do jednej linijki
- * piktogramów (✨ + kropka statusu). Work goal i mini-goals są najważniejsze,
- * więc ta sekcja ma znikać w tle: bez opisów, bez stopki, same ikonki.
+ * Klucz Gemini API zwinięty do jednej linijki ze statusem; rozwija się sam
+ * tylko wtedy, gdy klucza brakuje.
  */
 export const GeminiApiKeySection = memo(function GeminiApiKeySection({
-  compact = false,
   className = "",
   onKeyChange,
 }: GeminiApiKeySectionProps) {
@@ -84,6 +81,7 @@ export const GeminiApiKeySection = memo(function GeminiApiKeySection({
       event.preventDefault();
       handleSave();
     } else if (event.key === "Escape" && isConfigured) {
+      event.preventDefault();
       setExpanded(false);
     }
   };
@@ -101,105 +99,89 @@ export const GeminiApiKeySection = memo(function GeminiApiKeySection({
 
   return (
     <div
-      className={
-        `gemini-api-key-section is-minimal ${isConfigured ? "is-active" : "is-missing"} ${expanded ? "is-expanded" : "is-collapsed"} ${compact ? "is-compact" : ""} ${className}`.trim()
-      }
-      title="Klucz przechowywany tylko lokalnie, na tym urządzeniu"
+      className={[
+        "gemini-key",
+        isConfigured ? "is-active" : "is-missing",
+        className,
+      ]
+        .filter(Boolean)
+        .join(" ")}
     >
-      <div className="gemini-mini-bar">
-        <button
-          type="button"
-          className="gemini-mini-toggle"
-          aria-expanded={expanded}
-          aria-label={expanded ? "Zwiń klucz Gemini API" : "Rozwiń klucz Gemini API"}
-          onClick={() => setExpanded((prev) => !prev)}
-        >
-          <span className="gemini-mini-icon" aria-hidden="true">
-            <Icon name="sparkles" size={13} />
-            <span className="gemini-mini-dot" />
-          </span>
-          <span className="gemini-mini-status">
-            {isConfigured ? "Aktywny" : "Brak klucza"}
-          </span>
-          <Icon
-            name="chevron-down"
-            size={12}
-            className={expanded ? "gemini-mini-chevron is-open" : "gemini-mini-chevron"}
-          />
-        </button>
-
-        <span className="gemini-mini-spacer" aria-hidden="true" />
-
-        {!expanded && !isConfigured ? (
-          <button
-            type="button"
-            className="gemini-mini-icon-btn"
-            aria-label="Pobierz bezpłatny klucz w Google AI Studio (otwiera stronę zewnętrzną)"
-            title="Pobierz bezpłatny klucz w AI Studio"
-            onClick={handleOpenAiStudio}
-          >
-            <Icon name="link" size={12} />
-          </button>
-        ) : null}
-      </div>
+      <button
+        type="button"
+        className="gemini-key-toggle"
+        aria-expanded={expanded}
+        aria-label={expanded ? "Zwiń klucz Gemini API" : "Rozwiń klucz Gemini API"}
+        data-tip="Klucz zostaje tylko na tym urządzeniu"
+        onClick={() => setExpanded((prev) => !prev)}
+      >
+        <Icon name="sparkles" size={16} />
+        <span className="gemini-key-name">Klucz Gemini</span>
+        <span className="gemini-key-status">
+          {isConfigured ? "Aktywny" : "Brak klucza"}
+        </span>
+        <Icon
+          name="chevron-down"
+          size={14}
+          className={expanded ? "chevron is-open" : "chevron"}
+        />
+      </button>
 
       {expanded ? (
-        <div className="gemini-mini-editor">
-          <div className="gemini-mini-input-wrap">
-            <input
-              type={showKey ? "text" : "password"}
-              className="gemini-api-key-input"
-              value={apiKeyDraft}
-              placeholder="Wklej klucz API (np. AIzaSy...)"
-              aria-label="Klucz API Gemini"
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(e) => setApiKeyDraft(e.target.value)}
-              onKeyDown={handleKeyDown}
-            />
-            <button
-              type="button"
-              className="gemini-toggle-visibility-btn"
-              aria-label={showKey ? "Ukryj klucz API" : "Pokaż klucz API"}
-              title={showKey ? "Ukryj" : "Pokaż"}
-              onClick={() => setShowKey((prev) => !prev)}
-            >
-              <Icon name={showKey ? "eye-off" : "eye"} size={13} />
-            </button>
-          </div>
-
+        <div className="field-row">
+          <input
+            type={showKey ? "text" : "password"}
+            className="field"
+            value={apiKeyDraft}
+            placeholder="Wklej klucz API"
+            aria-label="Klucz API Gemini"
+            autoComplete="off"
+            spellCheck={false}
+            onChange={(e) => setApiKeyDraft(e.target.value)}
+            onKeyDown={handleKeyDown}
+          />
           <button
             type="button"
-            className={`gemini-mini-icon-btn is-save ${justSaved ? "is-saved" : ""}`}
+            className="icon-btn icon-btn--small"
+            aria-label={showKey ? "Ukryj klucz API" : "Pokaż klucz API"}
+            data-tip={showKey ? "Ukryj" : "Pokaż"}
+            onClick={() => setShowKey((prev) => !prev)}
+          >
+            <Icon name={showKey ? "eye-off" : "eye"} size={16} />
+          </button>
+          <button
+            type="button"
+            className={
+              justSaved ? "icon-btn icon-btn--small is-active" : "icon-btn icon-btn--small"
+            }
             disabled={!isChanged && !justSaved}
             onClick={handleSave}
             aria-label="Zapisz klucz API"
-            title="Zapisz"
+            data-tip="Zapisz"
           >
-            <Icon name="check" size={13} />
+            <Icon name="check" size={16} />
           </button>
-
           {storedKey ? (
             <button
               type="button"
-              className="gemini-mini-icon-btn is-delete"
+              className="icon-btn icon-btn--small"
               aria-label="Usuń zapisany klucz API"
-              title="Usuń klucz"
+              data-tip="Usuń klucz"
               onClick={handleDelete}
             >
-              <Icon name="trash" size={13} />
+              <Icon name="trash" size={16} />
             </button>
-          ) : null}
-
-          <button
-            type="button"
-            className="gemini-mini-icon-btn"
-            onClick={handleOpenAiStudio}
-            aria-label="Pobierz bezpłatny klucz w Google AI Studio (otwiera stronę zewnętrzną)"
-            title="AI Studio — bezpłatny klucz"
-          >
-            <Icon name="link" size={12} />
-          </button>
+          ) : (
+            <button
+              type="button"
+              className="icon-btn icon-btn--small"
+              onClick={handleOpenAiStudio}
+              aria-label="Pobierz bezpłatny klucz w Google AI Studio (otwiera stronę zewnętrzną)"
+              data-tip="Pobierz bezpłatny klucz"
+            >
+              <Icon name="link" size={16} />
+            </button>
+          )}
         </div>
       ) : null}
     </div>

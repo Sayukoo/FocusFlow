@@ -1,237 +1,173 @@
-import { memo, useMemo } from "react";
-import type { Track } from "../../types";
+import { memo, useState } from "react";
 import type { TrackCategory, TrackCategoryStatus } from "../../lib/gemini";
+import type { Track } from "../../types";
 import { Icon } from "../ui/Icon";
-import { KaTeXTooltip } from "../ui/KaTeXTooltip";
-
-function escapeTex(value: string): string {
-  return value.replace(/([\\{}$&#^_~%])/g, "\\$1");
-}
+import { Thumbnail } from "../ui/Thumbnail";
 
 interface TrackMetaDisplayProps {
   currentTrack: Track | null;
-  favoriteTrackIds: string[];
-  favoriteBursting: boolean;
+  isFavorite: boolean;
   categoryStatus: TrackCategoryStatus;
   currentCategory: TrackCategory | null;
   hasPlaylist?: boolean;
   playlistTrackCount?: number;
   onOpenPlaylistModal?: () => void;
   onOpenHub: () => void;
+  /** Where the Gemini key is entered. */
+  onOpenAiSetup: () => void;
   onToggleFavorite: (trackId: string) => void;
   onRequestCategory: (track: Track) => void;
-  onSetFavoriteBursting: (bursting: boolean) => void;
 }
 
-// PERF: memo — parent re-renders every timer tick; track meta rarely changes.
+function sourceName(track: Track): string {
+  switch (track.source) {
+    case "youtube":
+      return "YouTube";
+    case "spotify":
+      return "Spotify";
+    case "soundcloud":
+      return "SoundCloud";
+    case "tiktok":
+      return "TikTok";
+    default:
+      return `Plik ${(track.extension || "audio").toUpperCase()}`;
+  }
+}
+
+function describeCategoryAction(status: TrackCategoryStatus): {
+  label: string;
+  tip: string;
+  needsSetup?: boolean;
+} {
+  switch (status) {
+    case "categorizing":
+      return { label: "Classifying track", tip: "Rozpoznaję gatunek…" };
+    case "missing-configuration":
+    case "no-api-key":
+      return {
+        label: "Set up Gemini to categorize this track",
+        tip: "Dodaj klucz Gemini, a AI rozpozna gatunek",
+        needsSetup: true,
+      };
+    case "invalid-api-key":
+      return {
+        label: "Fix the Gemini API key",
+        tip: "Klucz Gemini jest nieprawidłowy",
+        needsSetup: true,
+      };
+    case "request-failed":
+    case "rate-limited":
+      return {
+        label: "Retry AI category",
+        tip:
+          status === "rate-limited"
+            ? "Limit zapytań Gemini — spróbuj ponownie"
+            : "Nie udało się rozpoznać gatunku — ponów",
+      };
+    default:
+      return { label: "Categorize track with Gemini AI", tip: "Rozpoznaj gatunek (AI)" };
+  }
+}
+
 export const TrackMetaDisplay = memo(function TrackMetaDisplay({
   currentTrack,
-  favoriteTrackIds,
-  favoriteBursting,
+  isFavorite,
   categoryStatus,
   currentCategory,
   hasPlaylist = false,
-  playlistTrackCount,
+  playlistTrackCount = 0,
   onOpenPlaylistModal,
   onOpenHub,
+  onOpenAiSetup,
   onToggleFavorite,
   onRequestCategory,
-  onSetFavoriteBursting,
 }: TrackMetaDisplayProps) {
-  const coverStyle = useMemo(() => {
-    const art = currentTrack?.thumbnailDataUrl ?? currentTrack?.thumbnail;
-    if (!art) return undefined;
-    return {
-      backgroundImage: `linear-gradient(135deg, rgba(20, 30, 48, 0.2), rgba(10, 15, 25, 0.6)), url("${art.replace(/"/g, "%22")}")`,
-    };
-  }, [currentTrack?.thumbnail, currentTrack?.thumbnailDataUrl]);
+  // Bumped on every "like" so the pulse replays; 0 means no animation.
+  const [likeCount, setLikeCount] = useState(0);
+  const loading = categoryStatus === "categorizing";
+  const action = describeCategoryAction(categoryStatus);
 
-  const sourceLabel = useMemo(() => {
-    if (!currentTrack) return "No track selected";
-    if (currentTrack.source === "youtube") return "YouTube";
-    if (currentTrack.source === "spotify") return "Spotify";
-    if (currentTrack.source === "soundcloud") return "SoundCloud";
-    if (currentTrack.source === "tiktok") return "TikTok";
-    return `${(currentTrack.extension ?? "audio").toUpperCase()} file`;
-  }, [currentTrack]);
-
-  const categoryLabel = useMemo(() => {
-    if (categoryStatus === "categorizing") return "Classifying…";
-    if (currentCategory) return currentCategory.toUpperCase();
-    if (categoryStatus === "invalid-api-key") return "Invalid Gemini key";
-    if (
-      categoryStatus === "missing-configuration" ||
-      categoryStatus === "no-api-key"
-    )
-      return "AI setup";
-    if (categoryStatus === "rate-limited") return "Retry AI";
-    if (categoryStatus === "request-failed") return "Retry AI";
-    return "AI category";
-  }, [categoryStatus, currentCategory]);
-
-  const categoryTooltip = useMemo(() => {
-    if (categoryStatus === "categorizing") {
-      return "\\text{AI categorization in progress}";
-    }
-    if (currentCategory) {
-      return `\\text{AI Genre:}~\\text{${escapeTex(currentCategory.toUpperCase())}}`;
-    }
-    if (categoryStatus === "invalid-api-key") {
-      return "\\text{VITE\\_GEMINI\\_API\\_KEY is invalid}";
-    }
-    if (
-      categoryStatus === "missing-configuration" ||
-      categoryStatus === "no-api-key"
-    ) {
-      return "\\text{Configure Gemini API key in settings}";
-    }
-    if (categoryStatus === "rate-limited") {
-      return "\\text{Rate limited. Click to retry}";
-    }
-    return "\\text{Click to categorize with Gemini}";
-  }, [categoryStatus, currentCategory]);
-
-  const categoryNeedsAction = !currentCategory;
-  const categoryLoading = categoryStatus === "categorizing";
-  const categoryActionLabel =
-    categoryStatus === "categorizing"
-      ? "Classifying track"
-      : categoryStatus === "missing-configuration" ||
-          categoryStatus === "no-api-key"
-        ? "Set up Gemini to categorize this track"
-        : categoryStatus === "request-failed" ||
-            categoryStatus === "rate-limited"
-          ? "Retry AI category"
-          : "Categorize track with Gemini AI";
-
-  const isFavorite = currentTrack
-    ? favoriteTrackIds.includes(currentTrack.id)
-    : false;
+  if (!currentTrack) {
+    return (
+      <div className="now-playing">
+        <button type="button" className="now-empty" onClick={onOpenHub}>
+          <Icon name="music" size={18} />
+          Dodaj muzykę
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="now-playing">
-      <KaTeXTooltip
-        formula={
-          currentTrack
-            ? `\\text{${escapeTex(currentTrack.title)}}`
-            : "\\text{No track selected}"
-        }
+      <button
+        type="button"
+        className="cover"
+        aria-label={currentTrack.title}
+        data-tip="Biblioteka"
+        data-tip-key="L"
+        onClick={onOpenHub}
       >
-        <button
-          type="button"
-          className="cover"
-          aria-label={currentTrack?.title ?? "No track"}
-          style={coverStyle}
-          onClick={() => onOpenHub()}
-        >
-          <span className="cover-glow" aria-hidden="true">
-            <Icon name="music" size={28} />
-          </span>
-        </button>
-      </KaTeXTooltip>
+        <Thumbnail track={currentTrack} />
+      </button>
 
       <div className="now-meta">
-        <KaTeXTooltip
-          formula={
-            currentTrack
-              ? `\\texttt{${escapeTex(currentTrack.filename)}}`
-              : "\\text{Import your music}"
-          }
-        >
-          <button
-            type="button"
-            className="now-title"
-            onClick={() => onOpenHub()}
-          >
-            {currentTrack?.title ?? "—"}
-          </button>
-        </KaTeXTooltip>
-        <KaTeXTooltip formula={`\\text{${sourceLabel}}`}>
-          <span className="now-sub">{sourceLabel}</span>
-        </KaTeXTooltip>
-        <div className="now-chips">
-          {hasPlaylist && onOpenPlaylistModal && (
-            <KaTeXTooltip formula="\\text{Zobacz listę utworów w tej playliście}">
-              <button
-                type="button"
-                className="chip chip--playlist"
-                aria-label="Pokaż utwory w tej playliście"
-                onClick={onOpenPlaylistModal}
-              >
-                <Icon name="music-queue" size={12} />
-                <span>
-                  Playlista
-                  {playlistTrackCount && playlistTrackCount > 1
-                    ? ` (${playlistTrackCount})`
-                    : ""}
-                </span>
-              </button>
-            </KaTeXTooltip>
+        <button type="button" className="now-title" onClick={onOpenHub}>
+          {currentTrack.title}
+        </button>
+        <div className="now-sub">
+          <span className="now-source">{sourceName(currentTrack)}</span>
+          {currentCategory ? (
+            <span className="now-category">{currentCategory.toUpperCase()}</span>
+          ) : (
+            <button
+              type="button"
+              className={loading ? "now-ai is-loading" : "now-ai"}
+              aria-label={action.label}
+              aria-busy={loading}
+              data-tip={action.tip}
+              disabled={loading}
+              onClick={() =>
+                action.needsSetup
+                  ? onOpenAiSetup()
+                  : onRequestCategory(currentTrack)
+              }
+            >
+              <Icon name="sparkles" size={13} />
+            </button>
           )}
-          <KaTeXTooltip formula={categoryTooltip}>
-            {categoryNeedsAction ? (
-              <button
-                type="button"
-                className={[
-                  "chip",
-                  categoryLoading ? "is-loading" : "",
-                  categoryStatus === "request-failed" ? "is-error" : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-                aria-label={categoryActionLabel}
-                aria-busy={categoryLoading}
-                disabled={categoryLoading}
-                onClick={() => {
-                  if (
-                    categoryStatus === "missing-configuration" ||
-                    categoryStatus === "no-api-key"
-                  ) {
-                    onOpenHub();
-                    return;
-                  }
-                  if (currentTrack) onRequestCategory(currentTrack);
-                }}
-              >
-                {categoryLabel}
-              </button>
-            ) : (
-              <span className="chip">{categoryLabel}</span>
-            )}
-          </KaTeXTooltip>
+          {hasPlaylist && onOpenPlaylistModal ? (
+            <button
+              type="button"
+              className="now-playlist"
+              aria-label="Pokaż utwory w tej playliście"
+              data-tip="Utwory z tej playlisty"
+              onClick={onOpenPlaylistModal}
+            >
+              <Icon name="music-queue" size={14} />
+              {playlistTrackCount > 1 ? playlistTrackCount : "Playlista"}
+            </button>
+          ) : null}
         </div>
       </div>
 
-      <div className="now-react">
-        <KaTeXTooltip formula="\text{Favorite}">
-          <button
-            type="button"
-            className={[
-              "icon-btn",
-              "ghost",
-              "favorite-control",
-              isFavorite ? "is-favorite" : "",
-              favoriteBursting ? "is-bursting" : "",
-            ]
-              .filter(Boolean)
-              .join(" ")}
-            aria-label={
-              isFavorite ? "Remove from favorites" : "Add to favorites"
-            }
-            aria-pressed={isFavorite}
-            disabled={!currentTrack}
-            onClick={() => {
-              if (!currentTrack) return;
-              const wasFavorite = isFavorite;
-              onToggleFavorite(currentTrack.id);
-              if (wasFavorite) return;
-              onSetFavoriteBursting(true);
-            }}
-          >
-              <Icon name="heart" size={19} />
-          </button>
-        </KaTeXTooltip>
-      </div>
+      <button
+        type="button"
+        className={isFavorite ? "icon-btn like-btn is-favorite" : "icon-btn like-btn"}
+        aria-label={isFavorite ? "Remove from favorites" : "Add to favorites"}
+        aria-pressed={isFavorite}
+        data-tip={isFavorite ? "Usuń z ulubionych" : "Dodaj do ulubionych"}
+        onClick={() => {
+          if (!isFavorite) setLikeCount((count) => count + 1);
+          onToggleFavorite(currentTrack.id);
+        }}
+      >
+        <Icon
+          key={likeCount}
+          name={isFavorite ? "heart-filled" : "heart"}
+          className={likeCount > 0 && isFavorite ? "is-pulsing" : ""}
+        />
+      </button>
     </div>
   );
 });

@@ -160,7 +160,7 @@ describe("HubPanel", () => {
     // Each student profile is listed and selectable.
     const aniaOption = screen.getByRole("option", { name: /ania/i });
     expect(aniaOption).toHaveAttribute("aria-selected", "true");
-    fireEvent.click(screen.getByRole("option", { name: /deep work/i }));
+    fireEvent.click(screen.getByRole("radio", { name: "Kategoria Chillowe" }));
     expect(onSelectProfile).toHaveBeenCalledWith("deep-work");
 
     // The header shows the active student profile instead of a category.

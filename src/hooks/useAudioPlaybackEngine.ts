@@ -1,6 +1,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isRemoteTrack } from "../lib/audio";
+import { createSignal } from "../lib/signal";
 import type { FocusMode, Track } from "../types";
 
 /**
@@ -36,8 +37,12 @@ export function useAudioPlaybackEngine({
   const [isPlaying, setIsPlaying] = useState(false);
   const [volume, setVolumeState] = useState(1.0);
   const [playbackRate, setPlaybackRateState] = useState(1.0);
-  const [progress, setProgress] = useState(0);
-  const [duration, setDuration] = useState(0);
+  // PERF: signals, not state — `timeupdate` fires several times per second and
+  // only the seek bar cares about it.
+  const [progress] = useState(() => createSignal(0));
+  const [duration] = useState(() => createSignal(0));
+  const setProgress = progress.set;
+  const setDuration = duration.set;
   const [remoteSeekRequest, setRemoteSeekRequest] = useState<{
     value: number;
     token: number;
@@ -187,6 +192,8 @@ export function useAudioPlaybackEngine({
   const loadTrack = useCallback(
     async (track: Track, autoplay: boolean, fadeMode?: "auto" | "manual") => {
       if (!elementsRef.current.a && !elementsRef.current.b) return;
+      // Whatever went wrong before was about another track.
+      setError(null);
 
       if (isRemoteTrack(track)) {
         stopFade();
@@ -409,7 +416,9 @@ export function useAudioPlaybackEngine({
   const onRemotePlaying = useCallback(
     (playing: boolean) => {
       setPlayingState(playing);
-      if (playing) startSession();
+      if (!playing) return;
+      setError(null);
+      startSession();
     },
     [setPlayingState, startSession],
   );

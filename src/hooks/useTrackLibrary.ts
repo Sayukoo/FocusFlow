@@ -239,7 +239,7 @@ export function useTrackLibrary({
     async (files: File[]) => {
       const supported = files.filter(isSupportedAudioFile);
       if (supported.length === 0) {
-        setError("Choose MP3, WAV, OGG, FLAC, M4A or AAC files.");
+        setError("Wybierz pliki MP3, WAV, OGG, FLAC, M4A lub AAC.");
         return [];
       }
 
@@ -317,7 +317,7 @@ export function useTrackLibrary({
       const url = value.trim();
       const parsed = parseRemoteLink(url);
       if (!parsed) {
-        setError("Paste a valid YouTube, Spotify, SoundCloud or TikTok link.");
+        setError("Wklej poprawny link z YouTube, Spotify, SoundCloud lub TikToka.");
         return;
       }
 

@@ -114,7 +114,7 @@ export function TikTokPlayer({
       }
 
       if (message.type === "onPlayerError") {
-        callbacksRef.current.onError("TikTok player could not load this video.");
+        callbacksRef.current.onError("TikTok nie może wczytać tego filmu.");
       }
     };
 

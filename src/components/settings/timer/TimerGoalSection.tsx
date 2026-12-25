@@ -1,9 +1,8 @@
-import { motion } from "framer-motion";
 import type { RefObject } from "react";
 import type { MiniGoal, TimerSettings } from "../../../types";
 import { Icon } from "../../ui/Icon";
-import { KaTeXTooltip } from "../../ui/KaTeXTooltip";
 import { MiniGoalChecklist } from "../../tasks/MiniGoalChecklist";
+import { GeminiApiKeySection } from "../GeminiApiKeySection";
 
 interface TimerGoalSectionProps {
   settings: TimerSettings;
@@ -12,15 +11,17 @@ interface TimerGoalSectionProps {
   miniGoals: MiniGoal[];
   miniGoalsLoading: boolean;
   miniGoalsError: string;
+  /** The user asked for AI subtasks, but there is no Gemini key yet. */
+  needsKey: boolean;
   clarificationQuestion: string;
   clarificationAnswer: string;
-  shouldReduceMotion: boolean;
   goalInputRef: RefObject<HTMLTextAreaElement | null>;
   onGoalChange: (nextGoal: string) => void;
   onGoalCommit: () => void;
   onRequestMiniGoals: (answer?: string) => void;
   onClarificationAnswerChange: (answer: string) => void;
   onMiniGoalsChange: (next: MiniGoal[]) => void;
+  onKeySaved: () => void;
 }
 
 export function TimerGoalSection({
@@ -30,139 +31,120 @@ export function TimerGoalSection({
   miniGoals,
   miniGoalsLoading,
   miniGoalsError,
+  needsKey,
   clarificationQuestion,
   clarificationAnswer,
-  shouldReduceMotion,
   goalInputRef,
   onGoalChange,
   onGoalCommit,
   onRequestMiniGoals,
   onClarificationAnswerChange,
   onMiniGoalsChange,
+  onKeySaved,
 }: TimerGoalSectionProps) {
   return (
-    <motion.div
-      className="timer-goal-field"
-      layout={!shouldReduceMotion ? "position" : false}
-    >
-      <div className="timer-goal-label-row">
-        <label id="timer-goal-label" htmlFor="timer-work-goal">
-          <Icon name="target" size={13} aria-hidden="true" />
-          Główne zadanie
-        </label>
+    <div className="goal-section">
+      <div className="goal-section-label">
+        <label htmlFor="timer-work-goal">Główne zadanie</label>
         {settings.kind !== "infinite" ? (
-          <KaTeXTooltip
-            formula={
+          <button
+            type="button"
+            className={
               miniGoalsLoading
-                ? "\\text{Generating mini-goals}"
-                : "\\text{Generate mini-goals}"
+                ? "text-btn mini-goals-icon-button is-loading"
+                : "text-btn mini-goals-icon-button"
             }
+            aria-label={
+              miniGoalsLoading ? "Generating mini goals" : "Generate mini goals"
+            }
+            aria-busy={miniGoalsLoading}
+            data-tip="AI rozbije cel na 3–5 małych kroków"
+            disabled={miniGoalsLoading}
+            onClick={() => void onRequestMiniGoals()}
           >
-            <button
-              type="button"
-              className={
-                miniGoalsLoading
-                  ? "mini-goals-icon-button mini-goals-generate-btn is-loading"
-                  : "mini-goals-icon-button mini-goals-generate-btn"
-              }
-              aria-label={
-                miniGoalsLoading
-                  ? "Generating mini goals"
-                  : "Generate mini goals"
-              }
-              aria-busy={miniGoalsLoading}
-              disabled={miniGoalsLoading}
-              onClick={() => void onRequestMiniGoals()}
-            >
-              <Icon name="sparkles" size={14} />
-              <span>{miniGoalsLoading ? "…" : "Generuj"}</span>
-            </button>
-          </KaTeXTooltip>
+            <Icon name="sparkles" size={15} />
+            {miniGoalsLoading ? "Rozbijam…" : "Rozbij na kroki"}
+          </button>
         ) : null}
       </div>
 
-      <div className="timer-goal-input-wrap">
-        <textarea
-          ref={goalInputRef}
-          id="timer-work-goal"
-          rows={3}
-          maxLength={300}
-          placeholder="Wpisz lub stwórz główne zadanie…"
-          value={goalDraft}
-          aria-label={settings.kind === "infinite" ? "Finite goal" : "Work goal"}
-          aria-invalid={Boolean(goalError)}
-          aria-describedby={goalError ? "timer-goal-error" : undefined}
-          required={settings.kind !== "infinite"}
-          onChange={(event) => onGoalChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              onGoalCommit();
-            }
-          }}
-          onBlur={onGoalCommit}
-        />
-        <span aria-hidden="true">{goalDraft.length}/300</span>
-      </div>
+      <textarea
+        ref={goalInputRef}
+        id="timer-work-goal"
+        className="field"
+        rows={2}
+        maxLength={300}
+        placeholder="Co chcesz skończyć w tej sesji?"
+        value={goalDraft}
+        aria-label={settings.kind === "infinite" ? "Finite goal" : "Work goal"}
+        aria-invalid={Boolean(goalError)}
+        aria-describedby={goalError ? "timer-goal-error" : undefined}
+        required={settings.kind !== "infinite"}
+        onChange={(event) => onGoalChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault();
+            onGoalCommit();
+          }
+        }}
+      />
 
       {goalError ? (
-        <p id="timer-goal-error" className="timer-goal-error" role="alert">
+        <p id="timer-goal-error" className="form-error" role="alert">
           {goalError}
         </p>
       ) : null}
-      {miniGoalsLoading ? (
-        <p className="mini-goals-status" role="status" aria-live="polite">
-          Generating…
-        </p>
-      ) : null}
       {miniGoalsError ? (
-        <p className="mini-goals-status is-error" role="alert">
+        <p className="form-error" role="alert">
           {miniGoalsError}
         </p>
       ) : null}
-      {clarificationQuestion ? (
-        <div className="mini-goals-clarification" role="group">
-          <p className="mini-goals-clarification-question">
-            {clarificationQuestion}
+      {needsKey ? (
+        <div role="status">
+          <p className="panel-note">
+            Do rozbijania celu potrzebny jest bezpłatny klucz Gemini.
           </p>
-          <div className="mini-goals-clarification-controls">
+          <GeminiApiKeySection onKeyChange={(key) => key && onKeySaved()} />
+        </div>
+      ) : null}
+      {clarificationQuestion ? (
+        <div className="clarification" role="group" aria-label="Pytanie od AI">
+          <p>{clarificationQuestion}</p>
+          <div className="field-row">
             <input
               type="text"
+              className="field"
               value={clarificationAnswer}
               maxLength={240}
               aria-label="Clarification answer"
-              placeholder="What should come first?"
+              placeholder="Twoja odpowiedź"
               onChange={(event) =>
                 onClarificationAnswerChange(event.target.value)
               }
             />
             <button
               type="button"
+              className="icon-btn"
               aria-label="Generate mini goals from clarification"
+              data-tip="Wyślij odpowiedź"
               disabled={miniGoalsLoading || !clarificationAnswer.trim()}
               onClick={() => void onRequestMiniGoals(clarificationAnswer)}
             >
-              Use answer
+              <Icon name="check" size={18} />
             </button>
           </div>
         </div>
       ) : null}
       {settings.kind !== "infinite" ? (
-        <div className="mini-goals-card" aria-label="Mini goals">
-          <div className="mini-goals-card-heading">
-            <Icon name="sparkles" size={14} />
-            <span>Mini goals (subtasks)</span>
-          </div>
-          <MiniGoalChecklist
-            items={miniGoals}
-            mainGoal={goalDraft}
-            userAboutMe={settings.userAboutMe}
-            workDurationMinutes={settings.workDurationMinutes}
-            label="Mini goals"
-            onChange={onMiniGoalsChange}
-          />
-        </div>
+        <MiniGoalChecklist
+          items={miniGoals}
+          mainGoal={goalDraft}
+          userAboutMe={settings.userAboutMe}
+          workDurationMinutes={settings.workDurationMinutes}
+          label="Mini goals"
+          onChange={onMiniGoalsChange}
+        />
       ) : null}
-    </motion.div>
+    </div>
   );
 }

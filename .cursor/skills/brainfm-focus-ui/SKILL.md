@@ -1,68 +1,55 @@
 ---
 name: brainfm-focus-ui
-description: Enforces a Brain.fm-inspired focus-player UI with almost no visible text and KaTeX tooltips for all labels/help. Use when building or editing FocusFlow UI, player controls, library panels, tooltips, or any screen that should stay visually close to Brain.fm.
+description: Keeps the FocusFlow UI calm and minimal - a small window in the corner that comes first, one landscape scene, a dominant timer, a quiet companion, almost no visible text, explanations in data-tip tooltips. Use when building or editing FocusFlow UI, the mini window, player controls, panels, themes, the companion, tooltips or motion.
 ---
 
-# Brain.fm Focus UI
+# FocusFlow UI
 
 ## Rules
 
-1. Keep visible text minimal. Prefer icons, glyphs, and short pills over sentences.
-2. Put explanatory copy, shortcuts, filenames, folder paths, and status details inside KaTeX tooltips via `KaTeXTooltip`.
-3. Preserve accessibility: every interactive control needs an `aria-label` even when the visible label is an icon.
-4. Match the focus-player composition:
-   - dark abstract atmosphere background
-   - top mode pill + sparse icon actions
-   - huge centered timer
-   - bottom now-playing / transport / volume row
-5. Use calm dark tones (bronze, midnight blue, soft neutrals) with white foreground and occasional red accent for volume/notifications.
-6. Do not copy Brain.fm branding, logos, or proprietary assets. Keep the product identity as FocusFlow / local music.
-7. Local music is first-class: library actions must support import into the managed AppData `music` folder and opening that folder.
-8. Wszystko ma być smooth, przyjemne, z ultra płynnymi przejściami i animacjami; całość ma być bardzo płynna i low friction. Unikaj nagłych zmian, migotania, skoków layoutu i animacji, które obniżają FPS.
-9. For modal and popover transitions, prefer Framer Motion with `AnimatePresence`: animate opacity plus a restrained translate/scale, keep the backdrop calmer than the panel, and use `layout` only for small intentional shifts.
-10. Every Framer Motion surface must respect accessibility: use `useReducedMotion` or `MotionConfig reducedMotion="user"`, remove transform/layout motion and use zero-duration transitions when motion is reduced, and preserve focus management, Escape handling, backdrop dismissal, and `aria-*` relationships.
-11. Keep motion composited and low-friction: prefer `transform` and `opacity`, avoid animating expensive visual effects or timer/audio state, and let CSS handle simple hover/pressed feedback.
+1. The timer dominates. Everything else is quieter and steps back while music plays.
+2. Keep visible text minimal and in Polish. Explanations, shortcuts, file names and folder paths belong in tooltips (`data-tip`).
+3. Every interactive control has an `aria-label` or a visible label. Existing English `aria-label`s are test contracts; change them together with the tests.
+4. Colour comes from the theme. Use the variables in `src/styles.css` (`--ink`, `--ink-2`, `--ink-3`, `--line`, `--tint`, `--accent`, `--panel`, `--hill-*`), never literal colours in components. New palettes go in `src/lib/themes.ts`; `themes.test.ts` checks their contrast, including the break version.
+5. Every panel is a `Sheet` (`src/components/ui/Sheet.tsx`). It owns the backdrop, focus trap, Escape, focus restore and motion.
+6. Check every layout: the full window (also around 850 px) and the three mini sizes. The mini window is what the user sees first and most of the time.
+7. Do not copy Brain.fm branding, logos or assets. The product identity is FocusFlow.
+8. Wszystko ma być płynne i spokojne: bez migotania, skoków układu i nagłych zmian.
 
-## Tooltip pattern
+## Mini window
 
-```tsx
-import { KaTeXTooltip } from "./components/KaTeXTooltip";
+- Small and pill show the clock and at most one line. Controls appear under the pointer or while nothing plays.
+- Nothing may cover the clock: not the companion, its speech bubble, an egg, nor the sun.
+- Everything stays reachable: right-click menu, shortcuts (`Z` size, `C` corner, `W` full window), double click to grow.
+- In the two smallest sizes use a native `title`; the `data-tip` tooltip would not fit into the window.
 
-<KaTeXTooltip formula="\\text{Play}">
-  <button type="button" aria-label="Play" onClick={onPlay}>
-    ▶
-  </button>
-</KaTeXTooltip>
-```
+## Companion
 
-Use `\\text{...}` for plain labels. Escape special TeX characters in dynamic strings.
+- It keeps company, it does not nag: short friendly remarks in Polish, rarely, never about unfinished work. Everything about it can be switched off.
+- It looks up when the pointer comes near, and moves only now and then: one short gesture every several seconds, no loops.
+- Finds and special days are quiet. Nobody has to know about them to use the app.
 
-## Motion pattern
+## Tooltips
 
 ```tsx
-const shouldReduceMotion = useReducedMotion() ?? false;
-const transition = shouldReduceMotion
-  ? { duration: 0 }
-  : { type: "spring", stiffness: 380, damping: 32, mass: 0.72 };
-
-<AnimatePresence initial={false}>
-  {open ? (
-    <motion.section
-      key="surface"
-      initial={shouldReduceMotion ? { opacity: 1 } : { opacity: 0, y: 12, scale: 0.98 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0 }}
-      transition={transition}
-    />
-  ) : null}
-</AnimatePresence>
+<button type="button" aria-label="Play" data-tip="Start" data-tip-key="Spacja">
+  <Icon name="play" />
+</button>
 ```
 
-Keep dialog focus inside the surface while it is open, move focus to the first useful control, return focus to the trigger after exit, and give every trigger `aria-haspopup="dialog"` plus a matching `aria-expanded` state.
+`TooltipHost` renders the one tooltip of the whole app. No wrapper components, no native `title` as the main help (except in the two smallest windows).
+
+## Motion and performance
+
+- `transform` and `opacity` only, 140-300 ms, `var(--ease)`. CSS, or one-off Web Animations for the companion and the size of the window.
+- No continuously running animations and no `backdrop-filter` or large `blur()` on the main screen. They redraw the window on every frame, all day long.
+- The scene moves once per second, written straight to the element (`Scene.tsx`).
+- Values that change every second live in signals (`src/lib/signal.ts`). Subscribe with `useSignalValue` in the smallest component that shows them; never lift them into parent state.
+- `prefers-reduced-motion` is handled globally at the end of `styles.css`.
 
 ## Anti-patterns
 
-- Large paragraphs or instructional walls of text on the main canvas
-- Native browser tooltips as the primary help surface
-- Bright, busy, dashboard-like chrome that breaks the immersive focus look
-- Hard-coded demo tracks instead of the user's imported library
+- Paragraphs of instructions on the main canvas
+- Cards inside cards, borders around everything, uppercase eyebrow labels
+- Neon on navy, purple gradients, emoji used as icons
+- Demo content shown instead of the user's library

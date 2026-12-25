@@ -11,6 +11,8 @@ interface SpotifyPlayerProps {
   onPlaying: (playing: boolean) => void;
   onEnded: () => void;
   onError: (message: string) => void;
+  /** The provider's script did not load; RemotePlayer decides what to do. */
+  onLoadError: (message: string) => void;
   onTrackChange?: (info: RemoteTrackInfo) => void;
 }
 
@@ -64,6 +66,7 @@ export function SpotifyPlayer({
   onPlaying,
   onEnded,
   onError,
+  onLoadError,
   onTrackChange,
 }: SpotifyPlayerProps) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -76,6 +79,7 @@ export function SpotifyPlayer({
     onDuration,
     onEnded,
     onError,
+    onLoadError,
     onPlaying,
     onTime,
     onTrackChange,
@@ -86,6 +90,7 @@ export function SpotifyPlayer({
     onDuration,
     onEnded,
     onError,
+    onLoadError,
     onPlaying,
     onTime,
     onTrackChange,
@@ -125,11 +130,14 @@ export function SpotifyPlayer({
     void loadSpotifyApi()
       .then((api) => {
         if (disposed || !hostRef.current) return;
-        // Replace fallback (or empty host) so we never run two players.
-        hostRef.current.replaceChildren();
+        // The API swaps the element it gets for its own iframe. It must not be
+        // the host itself: React still has to find that one when the track
+        // changes. Replacing the fallback also means two players never run.
+        const mount = document.createElement("div");
+        hostRef.current.replaceChildren(mount);
 
         api.createController(
-          hostRef.current,
+          mount,
           {
             height: embedHeight,
             url: track.url!,
@@ -174,7 +182,7 @@ export function SpotifyPlayer({
       })
       .catch((error: unknown) => {
         if (!host.querySelector("iframe")) {
-          callbacksRef.current.onError(
+          callbacksRef.current.onLoadError(
             error instanceof Error ? error.message : String(error),
           );
         }
@@ -279,8 +287,9 @@ function loadSpotifyApi(): Promise<SpotifyIframeApi> {
     script.src = "https://open.spotify.com/embed/iframe-api/v1";
     script.async = true;
     script.onerror = () => {
+      script.remove();
       spotifyApiPromise = null;
-      reject(new Error("Could not load the Spotify player."));
+      reject(new Error("Nie udało się załadować odtwarzacza Spotify."));
     };
     document.head.appendChild(script);
   });

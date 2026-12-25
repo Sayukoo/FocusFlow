@@ -8,7 +8,6 @@ import { playMiniGoalCompletionChime } from "../../lib/phaseCues";
 import { createMiniGoals, normalizeMiniGoalText } from "../../lib/timer";
 import type { MiniGoal } from "../../types";
 import { Icon } from "../ui/Icon";
-import { KaTeXTooltip } from "../ui/KaTeXTooltip";
 
 interface MiniGoalChecklistProps {
   items: MiniGoal[];
@@ -22,8 +21,6 @@ interface MiniGoalChecklistProps {
   onChange: (items: MiniGoal[]) => void;
 }
 
-// PERF: memo — the parent re-renders once per second (timer tick); the
-// checklist only depends on its own items/callbacks, so skip the reconciliation.
 export const MiniGoalChecklist = memo(function MiniGoalChecklist({
   items,
   mainGoal,
@@ -367,22 +364,21 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
                 onKeyDown={(event) => handleTextKeyDown(index, item, event)}
               />
               {canUseAiBreakdown ? (
-                <KaTeXTooltip formula="\text{Break down subtask with Gemini AI}">
-                  <button
-                    type="button"
-                    className={[
-                      "mini-goal-ai-btn",
-                      decomposingId === item.id ? "is-loading" : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" ")}
-                    aria-label={`Break down subtask ${index + 1} with AI`}
-                    disabled={decomposingId !== null}
-                    onClick={() => void handleBreakdown(index, item)}
-                  >
-                    <Icon name="sparkles" size={13} />
-                  </button>
-                </KaTeXTooltip>
+                <button
+                  type="button"
+                  className={[
+                    "icon-btn icon-btn--small mini-goal-ai-btn",
+                    decomposingId === item.id ? "is-loading" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  aria-label={`Break down subtask ${index + 1} with AI`}
+                  data-tip="Rozbij na mniejsze kroki (AI)"
+                  disabled={decomposingId !== null}
+                  onClick={() => void handleBreakdown(index, item)}
+                >
+                  <Icon name="sparkles" size={14} />
+                </button>
               ) : null}
             </div>
 
@@ -433,7 +429,7 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
                     />
                     <button
                       type="button"
-                      className="mini-subgoal-delete-btn"
+                      className="icon-btn icon-btn--small mini-subgoal-delete-btn"
                       aria-label="Delete sub-task"
                       onClick={() => handleDeleteSubGoal(index, subIndex)}
                     >
@@ -442,12 +438,12 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
                   </li>
                 ))}
                 <li className="mini-subgoal-add-item">
-                  <span className="mini-subgoal-add-plus" aria-hidden="true">+</span>
+                  <Icon name="plus" size={13} className="mini-goal-add-plus" />
                   <input
                     className="mini-goal-input mini-subgoal-input mini-subgoal-add-input"
                     type="text"
                     value={newSubSubText[item.id] ?? ""}
-                    placeholder="Add sub-subtask…"
+                    placeholder="Dodaj krok"
                     aria-label={`Add sub-subtask under subtask ${index + 1}`}
                     onChange={(e) =>
                       setNewSubSubText((curr) => ({
@@ -482,17 +478,17 @@ export const MiniGoalChecklist = memo(function MiniGoalChecklist({
               onClick={onAddClick}
               aria-label="Add subtask"
             >
-              <span className="mini-goal-add-plus" aria-hidden="true">+</span>
-              <span className="mini-goal-add-placeholder">Add subtask…</span>
+              <Icon name="plus" size={15} className="mini-goal-add-plus" />
+              <span className="mini-goal-add-placeholder">Dodaj podzadanie</span>
             </button>
           ) : (
             <>
-              <span className="mini-goal-add-plus" aria-hidden="true">+</span>
+              <Icon name="plus" size={15} className="mini-goal-add-plus" />
               <input
                 className="mini-goal-input mini-goal-add-input"
                 type="text"
                 value={newSubtaskText}
-                placeholder="Add subtask…"
+                placeholder="Dodaj podzadanie"
                 aria-label="Add new subtask"
                 onChange={(e) => setNewSubtaskText(e.target.value)}
                 onKeyDown={handleNewSubtaskKeyDown}

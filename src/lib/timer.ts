@@ -1,6 +1,7 @@
 import {
   DEFAULT_TIMER_SETTINGS,
   type MiniGoal,
+  type TimerKind,
   type TimerPhase,
   type TimerSettings,
 } from "../types";
@@ -8,6 +9,11 @@ import {
 const MAX_TIMER_MINUTES = 24 * 60;
 const MAX_GOAL_LENGTH = 300;
 const MAX_MINI_GOALS = 5;
+// The default break list has six entries; a lower cap would silently drop the
+// last one the first time the user ticks anything.
+const MAX_BREAK_MINI_GOALS = 6;
+/** Infinite sessions have no end, so the sun completes one arc per hour. */
+const INFINITE_LAP_SECONDS = 60 * 60;
 
 export interface TimerClock {
   elapsedMs: number;
@@ -97,12 +103,12 @@ export function resetMiniGoalProgress(miniGoals: readonly MiniGoal[]): MiniGoal[
 }
 
 export const DEFAULT_BREAK_MINI_GOALS: MiniGoal[] = [
-  { id: "break-1", text: "🫁 Oddychaj pudełkowo (4-4-4-4)", completed: false },
-  { id: "break-2", text: "💧 Wypij szklankę wody", completed: false },
-  { id: "break-3", text: "🪴 Wyjdź na balkon lub wyjrzyj przez okno", completed: false },
-  { id: "break-4", text: "🧹 Posprzątaj biurko lub pokój", completed: false },
-  { id: "break-5", text: "🧘 Rozciągnij kark, ramiona i plecy", completed: false },
-  { id: "break-6", text: "💪 Zrób 10 pompek", completed: false },
+  { id: "break-1", text: "Oddychaj pudełkowo (4-4-4-4)", completed: false },
+  { id: "break-2", text: "Wypij szklankę wody", completed: false },
+  { id: "break-3", text: "Wyjdź na balkon lub wyjrzyj przez okno", completed: false },
+  { id: "break-4", text: "Posprzątaj biurko lub pokój", completed: false },
+  { id: "break-5", text: "Rozciągnij kark, ramiona i plecy", completed: false },
+  { id: "break-6", text: "Zrób 10 pompek", completed: false },
 ];
 
 export function normalizeTimerSettings(value: unknown): TimerSettings {
@@ -152,7 +158,11 @@ export function normalizeTimerSettings(value: unknown): TimerSettings {
     goal: kind === "infinite" ? "" : goal,
     userAboutMe,
     miniGoals: kind === "infinite" ? [] : normalizeMiniGoals(candidate.miniGoals),
-    breakMiniGoals: normalizeMiniGoals(candidate.breakMiniGoals),
+    breakMiniGoals: normalizeMiniGoals(
+      candidate.breakMiniGoals,
+      0,
+      MAX_BREAK_MINI_GOALS,
+    ),
     phaseSoundEnabled:
       typeof candidate.phaseSoundEnabled === "boolean"
         ? candidate.phaseSoundEnabled
@@ -253,13 +263,92 @@ export function timerLimitMs(settings: TimerSettings): number | null {
   ) * 60_000;
 }
 
+function formatMinutesSeconds(totalSeconds: number): string {
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+/** What the clock is counting, in one word or two. */
+export function describePhase(kind: TimerKind, phase: TimerPhase | null): string {
+  if (kind === "infinite") return "Bez limitu";
+  if (phase === null) return "Sesja";
+  return phase === "break" ? "Przerwa" : "Skupienie";
+}
+
+/** Countdown for finite sessions and phases, count-up for infinite ones. */
+export function formatSessionLabel(
+  elapsedSeconds: number,
+  settings: TimerSettings,
+): string {
+  if (settings.kind === "infinite") {
+    return formatMinutesSeconds(Math.floor(elapsedSeconds));
+  }
+  const elapsedMs = elapsedSeconds * 1000;
+  const remainingMs =
+    settings.kind === "intervals"
+      ? getIntervalPhase(elapsedMs, settings).phaseRemainingMs
+      : Math.max(0, (timerLimitMs(settings) ?? 0) - elapsedMs);
+  return formatMinutesSeconds(Math.ceil(remainingMs / 1000));
+}
+
+/** Completed fraction (0–1) of the current phase, timer or infinite lap. */
+export function getSessionProgress(
+  elapsedSeconds: number,
+  settings: TimerSettings,
+): number {
+  if (settings.kind === "infinite") {
+    return (elapsedSeconds % INFINITE_LAP_SECONDS) / INFINITE_LAP_SECONDS;
+  }
+  const elapsedMs = elapsedSeconds * 1000;
+  if (settings.kind === "intervals") {
+    const state = getIntervalPhase(elapsedMs, settings);
+    return state.phaseElapsedMs / state.phaseDurationMs;
+  }
+  const limitMs = timerLimitMs(settings);
+  return limitMs ? Math.min(1, elapsedMs / limitMs) : 0;
+}
+
+/**
+ * Where the clock should land when the user restarts the current stretch:
+ * the beginning of the phase, or the beginning of the previous one when the
+ * phase has only just started (same feel as "previous track").
+ */
+export function restartTargetMs(
+  elapsedMs: number,
+  settings: TimerSettings,
+): number {
+  if (settings.kind !== "intervals") return 0;
+  const { workMs, breakMs } = intervalDurationsMs(settings);
+  const state = getIntervalPhase(elapsedMs, settings);
+  const phaseStartMs = elapsedMs - state.phaseElapsedMs;
+  if (state.phaseElapsedMs > 3_000) return phaseStartMs;
+  return Math.max(
+    0,
+    phaseStartMs - (state.phase === "work" ? breakMs : workMs),
+  );
+}
+
+/** Start of the next interval phase, or null when there is nothing to skip. */
+export function skipTargetMs(
+  elapsedMs: number,
+  settings: TimerSettings,
+): number | null {
+  if (settings.kind !== "intervals") return null;
+  return elapsedMs + getIntervalPhase(elapsedMs, settings).phaseRemainingMs;
+}
+
 function normalizeMinutes(value: unknown, fallback: number): number {
   const amount =
     typeof value === "number" && Number.isFinite(value) ? value : fallback;
   return Math.min(MAX_TIMER_MINUTES, Math.max(1, Math.round(amount)));
 }
 
-function normalizeMiniGoals(value: unknown, depth = 0): MiniGoal[] {
+function normalizeMiniGoals(
+  value: unknown,
+  depth = 0,
+  limit = MAX_MINI_GOALS,
+): MiniGoal[] {
   if (!Array.isArray(value)) return [];
   // Cap nesting to avoid stack overflow on crafted storage payloads.
   if (depth > 2) return [];
@@ -299,7 +388,7 @@ function normalizeMiniGoals(value: unknown, depth = 0): MiniGoal[] {
       ...(subGoals && subGoals.length > 0 ? { subGoals } : {}),
     });
 
-    if (miniGoals.length >= MAX_MINI_GOALS) break;
+    if (miniGoals.length >= limit) break;
   }
 
   return miniGoals;

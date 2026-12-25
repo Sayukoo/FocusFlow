@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { RemoteTrackInfo, Track } from "../../types";
 import { Icon } from "../ui/Icon";
 import { SoundCloudPlayer } from "./SoundCloudPlayer";
@@ -40,19 +40,60 @@ function useIsOnline(): boolean {
   return online;
 }
 
+/**
+ * A provider's script cannot load without a connection, for example when the
+ * app starts with Windows and is faster than the Wi-Fi. The player is then
+ * built anew as soon as the connection is back or music is asked for again.
+ */
+function useSecondChance(
+  online: boolean,
+  playing: boolean,
+  onError: (message: string) => void,
+) {
+  const [attempt, setAttempt] = useState(0);
+  const failedRef = useRef(false);
+  const latest = useRef({ playing, onError });
+  latest.current = { playing, onError };
+
+  const retry = useCallback(() => {
+    if (!failedRef.current) return;
+    failedRef.current = false;
+    setAttempt((count) => count + 1);
+  }, []);
+  useEffect(() => {
+    if (playing) retry();
+  }, [playing, retry]);
+  useEffect(() => {
+    if (online) retry();
+  }, [online, retry]);
+
+  const onLoadError = useCallback((message: string) => {
+    failedRef.current = true;
+    // While nobody is waiting for music there is nothing to complain about.
+    if (latest.current.playing) latest.current.onError(message);
+  }, []);
+  return { attempt, onLoadError };
+}
+
 export const RemotePlayer = memo(function RemotePlayer({
   track,
   ...props
 }: RemotePlayerProps) {
   const online = useIsOnline();
+  const { attempt, onLoadError } = useSecondChance(
+    online,
+    props.playing,
+    props.onError,
+  );
+  const shared = { ...props, onLoadError };
 
   let player = null;
   if (track?.source === "youtube") {
-    player = <YouTubePlayer track={track} {...props} />;
+    player = <YouTubePlayer key={attempt} track={track} {...shared} />;
   } else if (track?.source === "spotify") {
-    player = <SpotifyPlayer track={track} {...props} />;
+    player = <SpotifyPlayer key={attempt} track={track} {...shared} />;
   } else if (track?.source === "soundcloud") {
-    player = <SoundCloudPlayer track={track} {...props} />;
+    player = <SoundCloudPlayer key={attempt} track={track} {...shared} />;
   } else if (track?.source === "tiktok") {
     player = <TikTokPlayer track={track} {...props} />;
   }
@@ -63,9 +104,7 @@ export const RemotePlayer = memo(function RemotePlayer({
       {track && !online ? (
         <div className="remote-offline-badge" role="status">
           <Icon name="link" size={13} />
-          <span>
-            Tryb offline — metadane z pamięci, strumień zdalny niedostępny.
-          </span>
+          <span>Brak internetu</span>
         </div>
       ) : null}
     </>
