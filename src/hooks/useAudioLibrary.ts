@@ -23,7 +23,6 @@ import {
   normalizeTimerSettings,
   pauseTimerClock,
   readTimerElapsedMs,
-  resetTimerClock,
   restartTargetMs,
   skipTargetMs,
   startTimerClock,
@@ -81,9 +80,10 @@ export function useAudioLibrary() {
     lastAnnouncedPhaseRef,
     duckingMultiplier,
     announceTimerCue,
+    playCue,
+    rewindFinishedTimer,
     startSession,
   } = useTimerEngine({
-    getAudioElement: () => engine.audioRef.current,
     getVolume: () => engine.volumeRef.current,
   });
 
@@ -465,11 +465,7 @@ export function useAudioLibrary() {
             if (baseline.phase === "work" && isEligible) {
               recordSessionCompletion();
             }
-            announceTimerCue(
-              phaseState.phase,
-              settings,
-              phaseState.cycleIndex,
-            );
+            announceTimerCue(phaseState.phase, settings);
           }
         }
       }
@@ -530,13 +526,6 @@ export function useAudioLibrary() {
     },
     [currentIdRef, loadTrack, setTracks, tracksRef],
   );
-
-  const rewindFinishedTimer = useCallback(() => {
-    const limitMs = timerLimitMs(timerSettingsRef.current);
-    if (limitMs === null || elapsed.get() * 1000 < limitMs) return;
-    resetTimerClock(timerClockRef.current);
-    setElapsed(0);
-  }, [elapsed, setElapsed, timerClockRef, timerSettingsRef]);
 
   const togglePlay = useCallback(async () => {
     const audio = audioRef.current;
@@ -823,7 +812,7 @@ export function useAudioLibrary() {
       const phaseChanged = lastAnnouncedPhaseRef.current.phase !== phase;
       lastAnnouncedPhaseRef.current = { kind: "intervals", phase, cycleIndex };
       if (phaseChanged && sessionStartedRef.current) {
-        announceTimerCue(phase, settings, cycleIndex);
+        announceTimerCue(phase, settings);
       }
     },
     [
@@ -974,6 +963,7 @@ export function useAudioLibrary() {
     onRemoteTrackChange,
     restartPhase,
     skipPhase,
+    playCue,
     updateTimerSettings,
     setTimerSettingsOpen,
   };

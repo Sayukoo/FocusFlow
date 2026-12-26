@@ -54,8 +54,6 @@ describe("timer clock", () => {
       goal: "",
       miniGoals: [],
       phaseSoundEnabled: true,
-      phaseVoiceEnabled: false,
-      voicePack: "system",
       discordRpcEnabled: true,
       appLockEnabled: false,
       allowedApps: [],
@@ -69,8 +67,6 @@ describe("timer clock", () => {
       goal: "",
       miniGoals: [],
       phaseSoundEnabled: true,
-      phaseVoiceEnabled: false,
-      voicePack: "system",
       discordRpcEnabled: true,
       appLockEnabled: false,
       allowedApps: [],
@@ -99,8 +95,6 @@ describe("timer clock", () => {
       miniGoals: [],
       breakMiniGoals: [],
       phaseSoundEnabled: true,
-      phaseVoiceEnabled: true,
-      voicePack: "calm-female",
       discordRpcEnabled: true,
       appLockEnabled: false,
       allowedApps: [],
@@ -175,8 +169,6 @@ describe("timer clock", () => {
       goal: "",
       miniGoals: [],
       phaseSoundEnabled: true,
-      phaseVoiceEnabled: false,
-      voicePack: "system",
       discordRpcEnabled: true,
       appLockEnabled: false,
       allowedApps: [],
@@ -207,43 +199,23 @@ describe("timer clock", () => {
     expect(timerLimitMs(settings)).toBeNull();
   });
 
-  it("preserves cue toggles and defaults missing cue fields", () => {
+  it("keeps the sound switch and gives former listeners of the voice chimes", () => {
+    const base = { kind: "intervals", durationMinutes: 25 };
+    expect(normalizeTimerSettings(base).phaseSoundEnabled).toBe(true);
     expect(
-      normalizeTimerSettings({
-        kind: "intervals",
-        durationMinutes: 25,
-        goal: "Stay focused",
-        phaseSoundEnabled: false,
-        phaseVoiceEnabled: true,
-        voicePack: "calm-female",
-      }),
-    ).toMatchObject({
+      normalizeTimerSettings({ ...base, phaseSoundEnabled: false }).phaseSoundEnabled,
+    ).toBe(false);
+
+    const migrated = normalizeTimerSettings({
+      ...base,
       phaseSoundEnabled: false,
       phaseVoiceEnabled: true,
       voicePack: "calm-female",
     });
-    expect(
-      normalizeTimerSettings({
-        kind: "timer",
-        durationMinutes: 45,
-        goal: "Stay focused",
-      }),
-    ).toMatchObject({
-      phaseSoundEnabled: true,
-      phaseVoiceEnabled: true,
-      voicePack: "calm-female",
-    });
-    expect(
-      normalizeTimerSettings({
-        kind: "intervals",
-        durationMinutes: 25,
-        phaseVoiceEnabled: false,
-        voicePack: "system",
-      }),
-    ).toMatchObject({
-      phaseVoiceEnabled: true,
-      voicePack: "calm-female",
-    });
+    expect(migrated.phaseSoundEnabled).toBe(true);
+    // Only once: the old fields are gone, so the switch works from now on.
+    expect(migrated).not.toHaveProperty("phaseVoiceEnabled");
+    expect(migrated).not.toHaveProperty("voicePack");
   });
 
   describe("isFocusAnalyticsEligible", () => {

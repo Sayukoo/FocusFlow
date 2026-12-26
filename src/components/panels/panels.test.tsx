@@ -12,6 +12,7 @@ describe("SettingsPanel", () => {
     const onPreferences = vi.fn();
     const onTimerSettings = vi.fn();
     const onDailyGoal = vi.fn();
+    const onPlayCue = vi.fn();
     render(
       <SettingsPanel
         open
@@ -20,6 +21,7 @@ describe("SettingsPanel", () => {
         dailyGoalMinutes={120}
         onPreferences={onPreferences}
         onTimerSettings={onTimerSettings}
+        onPlayCue={onPlayCue}
         onDailyGoal={onDailyGoal}
         onClose={vi.fn()}
       />,
@@ -30,12 +32,15 @@ describe("SettingsPanel", () => {
     expect(onPreferences).toHaveBeenCalledWith({ theme: "auto" });
 
     fireEvent.click(
-      screen.getByRole("checkbox", { name: "Dźwięk przy zmianie etapu" }),
+      screen.getByRole("checkbox", { name: "Dźwięk startu, przerwy i końca" }),
     );
     expect(onTimerSettings).toHaveBeenCalledWith({
       ...DEFAULT_TIMER_SETTINGS,
       phaseSoundEnabled: !DEFAULT_TIMER_SETTINGS.phaseSoundEnabled,
     });
+
+    fireEvent.click(screen.getByRole("button", { name: "Przerwa" }));
+    expect(onPlayCue).toHaveBeenCalledWith("break");
 
     fireEvent.change(screen.getByRole("slider", { name: /Dzienny cel/ }), {
       target: { value: "180" },

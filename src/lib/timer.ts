@@ -126,6 +126,10 @@ export function normalizeTimerSettings(value: unknown): TimerSettings {
     typeof candidate.pauseWhenMusicPaused === "boolean"
       ? candidate.pauseWhenMusicPaused
       : DEFAULT_TIMER_SETTINGS.pauseWhenMusicPaused;
+  // Saved while phases were still announced by a voice. Whoever listened to it
+  // gets the chimes instead of silence.
+  const hadVoice =
+    (candidate as { phaseVoiceEnabled?: unknown }).phaseVoiceEnabled === true;
   const goal = normalizeGoal(candidate.goal);
   const userAboutMe = normalizeUserAboutMe(candidate.userAboutMe);
   const kind: TimerSettings["kind"] =
@@ -165,16 +169,8 @@ export function normalizeTimerSettings(value: unknown): TimerSettings {
     ),
     phaseSoundEnabled:
       typeof candidate.phaseSoundEnabled === "boolean"
-        ? candidate.phaseSoundEnabled
+        ? candidate.phaseSoundEnabled || hadVoice
         : DEFAULT_TIMER_SETTINGS.phaseSoundEnabled,
-    phaseVoiceEnabled:
-      typeof candidate.phaseVoiceEnabled === "boolean"
-        ? candidate.phaseVoiceEnabled || candidate.voicePack === "system"
-        : DEFAULT_TIMER_SETTINGS.phaseVoiceEnabled,
-    voicePack:
-      candidate.voicePack === "calm-female"
-        ? candidate.voicePack
-        : DEFAULT_TIMER_SETTINGS.voicePack,
     discordRpcEnabled:
       typeof candidate.discordRpcEnabled === "boolean"
         ? candidate.discordRpcEnabled

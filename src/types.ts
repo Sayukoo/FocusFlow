@@ -67,7 +67,6 @@ export interface MiniGoal {
   subGoals?: MiniGoal[];
 }
 
-export type VoicePackId = "system" | "calm-female";
 
 export interface TimerSettings {
   pauseWhenMusicPaused: boolean;
@@ -79,12 +78,8 @@ export interface TimerSettings {
   userAboutMe?: string;
   miniGoals: MiniGoal[];
   breakMiniGoals?: MiniGoal[];
-  /** Soft chime when an interval phase or finite timer ends. */
+  /** Chimes at the start of work, at a break and at the end of a session. */
   phaseSoundEnabled: boolean;
-  /** Optional spoken Polish cue for work/break transitions. */
-  phaseVoiceEnabled: boolean;
-  /** Local calm female ElevenLabs pack; speech synthesis remains the fallback. */
-  voicePack: VoicePackId;
   /** Broadcast focus activity and countdown to Discord Rich Presence. */
   discordRpcEnabled: boolean;
   /** Minimize any app outside allowedApps while a session is active. */
@@ -104,8 +99,6 @@ export const DEFAULT_TIMER_SETTINGS: TimerSettings = {
   miniGoals: [],
   breakMiniGoals: [],
   phaseSoundEnabled: true,
-  phaseVoiceEnabled: true,
-  voicePack: "calm-female",
   discordRpcEnabled: true,
   appLockEnabled: false,
   allowedApps: [],

@@ -63,7 +63,7 @@ focusflow/
 │   │   ├── analytics.ts           # Focus statistics, streak, daily goal
 │   │   ├── audio.ts               # Track loading, Tauri FS, remote detection
 │   │   ├── gemini.ts              # Gemini API client (mini-goals + track category)
-│   │   ├── phaseCues.ts, voicePacks.ts # Voice / sound cues for timer phases
+│   │   ├── phaseCues.ts           # Chimes: start of work, break, end (generated, no files, no voice)
 │   │   ├── profiles.ts, defaultTracks.ts, shuffle.ts, search.ts, format.ts
 │   │   ├── autostart.ts           # Start together with Windows
 │   │   └── appLock.ts, discord.ts # Not wired to the UI at the moment
@@ -105,7 +105,6 @@ focusflow/
 │   └── src/mini_window.rs         # The window: corners, sizes, dragging, tray (+ mini_window/)
 ├── scripts/build-release.mjs      # Regenerates icons + builds portable .exe
 ├── release/                       # Build artifacts (git-ignored) — never edit by hand
-├── docs/                          # Design notes (optional reading)
 ├── .env.example                   # Shows which env vars are needed
 └── .env.local                     # Actual secrets — NEVER commit
 ```
@@ -116,7 +115,7 @@ focusflow/
 
 ### `src/types.ts` — the single source of truth for types
 - `Track` — a playable audio item (local file or remote provider)
-- `TimerSettings` — all timer + AI goal config (kind, durations, goal text, miniGoals, userAboutMe, voice settings)
+- `TimerSettings` — all timer + AI goal config (kind, durations, goal text, miniGoals, userAboutMe, chimes)
 - `MiniGoal` — `{ id, text, completed }`
 - `DEFAULT_TIMER_SETTINGS` — canonical default values for TimerSettings
 - `PlaybackQueue` — union of "all" / "favorites" / "recent" / "genre"

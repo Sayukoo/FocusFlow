@@ -2,6 +2,7 @@ import type { CSSProperties } from "react";
 import { formatFocusDuration } from "../../lib/analytics";
 import { canAutostart } from "../../lib/autostart";
 import { MINI_SIZES, WINDOW_CORNERS } from "../../lib/miniWindow";
+import type { CueKind } from "../../lib/phaseCues";
 import { MIN_MINI_OPACITY } from "../../lib/preferences";
 import { THEMES, type ThemePalette } from "../../lib/themes";
 import type {
@@ -14,10 +15,7 @@ import { GeminiApiKeySection } from "../settings/GeminiApiKeySection";
 import { Sheet } from "../ui/Sheet";
 import { Toggle } from "../ui/Toggle";
 
-type TimerToggle =
-  | "phaseSoundEnabled"
-  | "phaseVoiceEnabled"
-  | "pauseWhenMusicPaused";
+type TimerToggle = "phaseSoundEnabled" | "pauseWhenMusicPaused";
 
 interface SettingsPanelProps {
   open: boolean;
@@ -26,6 +24,7 @@ interface SettingsPanelProps {
   dailyGoalMinutes: number;
   onPreferences: (patch: Partial<Preferences>) => void;
   onTimerSettings: (settings: TimerSettings) => void;
+  onPlayCue?: (kind: CueKind) => void;
   onDailyGoal: (minutes: number) => void;
   onClose: () => void;
 }
@@ -34,9 +33,14 @@ const MIN_GOAL = 30;
 const MAX_GOAL = 480;
 
 const SESSION_TOGGLES: Array<{ key: TimerToggle; label: string }> = [
-  { key: "phaseSoundEnabled", label: "Dźwięk przy zmianie etapu" },
-  { key: "phaseVoiceEnabled", label: "Głosowa zapowiedź etapu" },
   { key: "pauseWhenMusicPaused", label: "Zatrzymuj czas razem z muzyką" },
+  { key: "phaseSoundEnabled", label: "Dźwięk startu, przerwy i końca" },
+];
+
+const CHIME_SAMPLES: Array<{ kind: CueKind; label: string }> = [
+  { kind: "work", label: "Start" },
+  { kind: "break", label: "Przerwa" },
+  { kind: "complete", label: "Koniec" },
 ];
 
 const SIZE_NOTES: Record<MiniSize, string> = {
@@ -77,6 +81,7 @@ export default function SettingsPanel({
   dailyGoalMinutes,
   onPreferences,
   onTimerSettings,
+  onPlayCue,
   onDailyGoal,
   onClose,
 }: SettingsPanelProps) {
@@ -211,6 +216,20 @@ export default function SettingsPanel({
               }
             />
           ))}
+          <div className="sample-row" role="group" aria-label="Posłuchaj dźwięków">
+            <span>Posłuchaj</span>
+            {CHIME_SAMPLES.map(({ kind, label }) => (
+              <button
+                key={kind}
+                type="button"
+                className="chip"
+                disabled={!timerSettings.phaseSoundEnabled}
+                onClick={() => onPlayCue?.(kind)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <label className="slider-row">
             <span>Dzienny cel</span>
             <strong>{formatFocusDuration(goal * 60)}</strong>

@@ -39,6 +39,7 @@ import {
   type WindowView,
 } from "../../lib/miniWindow";
 import { occasionOn } from "../../lib/occasions";
+import type { CueKind } from "../../lib/phaseCues";
 import type { MusicProfile } from "../../lib/profiles";
 import type { Signal } from "../../lib/signal";
 import { DEFAULT_BREAK_MINI_GOALS, getIntervalPhase } from "../../lib/timer";
@@ -157,6 +158,7 @@ interface FocusPlayerProps {
   onChangeTimerSettings: (settings: TimerSettings) => void;
   onRestartPhase?: () => void;
   onSkipPhase?: () => void;
+  onPlayCue?: (kind: CueKind) => void;
   onClearError?: () => void;
   onPlayQueue: (queue: PlaybackQueue, trackId: string | null) => void;
   onSetWindowPinned: (pinned: boolean) => void | Promise<void>;
@@ -241,6 +243,7 @@ export function FocusPlayer({
   onChangeTimerSettings,
   onRestartPhase,
   onSkipPhase,
+  onPlayCue,
   onClearError,
   onPlayQueue,
   onSetWindowPinned,
@@ -982,6 +985,7 @@ export function FocusPlayer({
             dailyGoalMinutes={dailyGoalMinutes}
             onPreferences={updatePreferences}
             onTimerSettings={onChangeTimerSettings}
+            onPlayCue={onPlayCue}
             onDailyGoal={handleDailyGoal}
             onClose={closePanel}
           />

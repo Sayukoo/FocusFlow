@@ -223,6 +223,7 @@ function App() {
       onChangeTimerSettings={handleTimerSettingsChange}
       onRestartPhase={player.restartPhase}
       onSkipPhase={player.skipPhase}
+      onPlayCue={player.playCue}
       onClearError={handleClearError}
       onSetWindowPinned={setWindowPinned}
       onWindowError={player.setError}
